@@ -21,7 +21,7 @@
 
 - 수동/정기 워크플로: [SSM SEC Scan (Manual + Scheduled)](https://github.com/legendrlabs/SSM-Screener-public-ver/actions/workflows/sec-scan.yml)
 - 운영자는 Repository → Settings → Secrets and variables → Actions에 `SEC_USER_AGENT` **repository secret**을 설정해야 합니다. 유효한 ASCII 영문 이름/조직명과 연락 가능한 이메일을 사용하며, **코드·커밋·로그에 표시하지 않습니다.**
-- 정기 실행: **월요일 20:30 KST 풀스캔**, **화~금 20:30 KST 증분**, **화~토 07:30 KST 증분**. SEC 접수번호 기반 체크포인트를 사용하며, 오래되거나 검증 실패 시 자동으로 7일 풀스캔으로 전환합니다. GitHub 스케줄은 지연되거나 누락될 수 있습니다.
+- 정기 실행: **매일 07:37 KST 풀스캔(7일)**, **매일 20:37 KST 증분**. SEC 접수번호 기반 체크포인트를 사용하며, 오래되거나 검증 실패 시 자동으로 7일 풀스캔으로 전환합니다. GitHub 스케줄은 지연되거나 누락될 수 있습니다.
 - 수동 실행: Actions → SSM SEC Scan (Manual + Scheduled) → **Run workflow** → `full`(기본) 또는 `incremental` 선택. 풀스캔 기간은 1/3/7/14/30일 중 선택(기본 7일)하고, 증분은 검증된 최근 체크포인트가 없으면 자동으로 7일 풀스캔으로 복귀합니다.
 - Python 3.11 + `requests`/`pandas`/`yfinance`; SEC discovery는 `atom`, 시장 데이터는 `yfinance`; 동일 워크플로의 출력 검증이 성공한 경우에만 완료로 판정합니다.
 - 결과는 실행별 `ssm-sec-scan-<run_id>` **GitHub Actions artifact**에 7일간 보관됩니다. 공개 저장소의 Actions 아티팩트는 외부 이용자가 접근할 수 있으므로, 개인 워치리스트·비공개 override·SEC 연락처를 결과에 포함시키지 않습니다.
