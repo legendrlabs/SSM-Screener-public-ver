@@ -12,6 +12,10 @@ PRESERVE_EXACT = {
 }
 PRESERVE_PREFIXES = (Path("output"),)
 GENERATED_EXACT = {Path("release.json")}
+OPERATOR_ONLY_EXACT = {
+    Path("docs/anatomy.md"),
+    Path("tests/test_anatomy.py"),
+}
 IGNORED_PARTS = {
     ".git",
     ".pytest_cache",
@@ -21,6 +25,7 @@ IGNORED_PARTS = {
     "build",
     "dist",
     ".superpowers",
+    "research",
 }
 SOURCE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -50,7 +55,7 @@ def is_preserved_path(relative: Path) -> bool:
 
 
 def _is_generated_or_ignored(relative: Path) -> bool:
-    if relative in GENERATED_EXACT:
+    if relative in GENERATED_EXACT or relative in OPERATOR_ONLY_EXACT:
         return True
     if any(part in IGNORED_PARTS or part.endswith(".egg-info") for part in relative.parts):
         return True

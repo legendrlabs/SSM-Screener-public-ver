@@ -17,6 +17,12 @@ def _make_root(tmp_path: Path, version: str = "9.8.7") -> Path:
     (root / "ssm").mkdir(parents=True)
     (root / "config").mkdir()
     (root / "output").mkdir()
+    (root / "research" / "anatomy").mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / "tests").mkdir()
+    (root / "research" / "anatomy" / "tool.py").write_text("print('operator only')\\n", encoding="utf-8")
+    (root / "docs" / "anatomy.md").write_text("operator guide\\n", encoding="utf-8")
+    (root / "tests" / "test_anatomy.py").write_text("def test_operator_only(): pass\\n", encoding="utf-8")
     (root / "pyproject.toml").write_text(
         "[project]\nname = \"fixture\"\nversion = \"%s\"\n" % version,
         encoding="utf-8",
@@ -49,6 +55,9 @@ def test_checked_out_manifest_version_matches_checked_out_pyproject():
     assert "config/watchlist.csv" not in manifest["managed_files"]
     assert "config/overrides.json" not in manifest["managed_files"]
     assert not any(path.startswith("output/") for path in manifest["managed_files"])
+    assert not any(path.startswith("research/") for path in manifest["managed_files"])
+    assert "docs/anatomy.md" not in manifest["managed_files"]
+    assert "tests/test_anatomy.py" not in manifest["managed_files"]
 
 
 def test_manifest_rejects_tag_version_mismatch(tmp_path):
@@ -73,6 +82,9 @@ def test_manifest_excludes_user_owned_paths(tmp_path):
     assert "config/watchlist.csv" not in paths
     assert "config/overrides.json" not in paths
     assert not any(path == "output" or path.startswith("output/") for path in paths)
+    assert not any(path == "research" or path.startswith("research/") for path in paths)
+    assert "docs/anatomy.md" not in paths
+    assert "tests/test_anatomy.py" not in paths
     assert "config/default.json" in paths
 
 
