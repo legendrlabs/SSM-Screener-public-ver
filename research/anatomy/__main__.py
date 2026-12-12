@@ -88,8 +88,12 @@ def build(manifest, cache, out_dir, *, sec=None, sec_max_rows=600, controls_per_
     else:
         if coverage.get("sec_error_count", 0):
             holds.append(f"SEC_SUBMISSIONS_ERRORS:{coverage['sec_error_count']}")
+        if coverage.get("companyfacts_error_count", 0):
+            holds.append(f"SEC_COMPANYFACTS_ERRORS:{coverage['companyfacts_error_count']}")
+        if coverage.get("catalyst_docs_unverified_events", 0):
+            holds.append(f"SEC_CATALYST_DOCS_UNVERIFIED:{coverage['catalyst_docs_unverified_events']}")
         if coverage.get("ssm_coverage_unverified_events", 0):
-            holds.append(f"SEC_CATALYST_DOCS_UNVERIFIED:{coverage['ssm_coverage_unverified_events']}")
+            holds.append(f"SEC_COVERAGE_UNVERIFIED:{coverage['ssm_coverage_unverified_events']}")
     if first and unmatched / len(first) > 0.2:
         holds.append("MATCHED_CONTROLS_UNAVAILABLE_GT_20PCT")
     for group, rows in lifts.items():

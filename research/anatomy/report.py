@@ -41,6 +41,8 @@ def lift_table(events, controls, features, *, min_n=30):
             status = "DATA_HOLD:SMALL_SAMPLE"
         elif (em / max(1, en + em)) > 0.2 or (cm / max(1, cn + cm)) > 0.2:
             status = "DATA_HOLD:MISSING_GT_20PCT"
+        elif cr == 0:
+            status = "DATA_HOLD:ZERO_CONTROL_RATE"
         elif lo_e is not None and lo_c is not None and (lo_e <= hi_c and lo_c <= hi_e):
             status = "OVERLAPPING_CI"
         out.append({"feature": f, "event_rate": er, "event_n": en, "event_missing": em,
@@ -79,10 +81,18 @@ def ssm_coverage(events):
         labels[label] = labels.get(label, 0) + 1
     unmapped = sum(1 for e in events if e.get("sec_status") == "UNMAPPED")
     errors = sum(1 for e in events if str(e.get("sec_status") or "").startswith("SUBMISSIONS_ERROR"))
+    companyfacts_errors = sum(
+        1 for e in mapped if str(e.get("companyfacts_status") or "").startswith("ERROR")
+    )
+    companyfacts_unavailable = sum(
+        1 for e in mapped if e.get("companyfacts_status") == "NO_AS_OF_SHARES"
+    )
     return {
         "events_with_sec_context": len(mapped),
         "unmapped_events": unmapped,
         "sec_error_count": errors,
+        "companyfacts_error_count": companyfacts_errors,
+        "companyfacts_unavailable_count": companyfacts_unavailable,
         "unmapped_or_error": unmapped + errors,
         "catalyst_filing_events": len(with_catalyst),
         "catalyst_filing_share": (len(with_catalyst) / len(mapped)) if mapped else None,

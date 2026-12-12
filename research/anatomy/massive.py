@@ -114,11 +114,13 @@ class MassiveClient:
         A day is cached only when it is at least two calendar days old, so a partial
         or not-yet-published day is never frozen into the cache."""
         path = self._day_path(day)
-        if path.exists():
+        cached = path.exists()
+        if cached:
             with gzip.open(path, "rt", encoding="utf8") as fh:
-                return json.load(fh)
-        data = self._get(f"{BASE_URL}/v2/aggs/grouped/locale/us/market/stocks/{day.isoformat()}",
-                         {"adjusted": "false"})
+                data = json.load(fh)
+        else:
+            data = self._get(f"{BASE_URL}/v2/aggs/grouped/locale/us/market/stocks/{day.isoformat()}",
+                             {"adjusted": "false"})
         if data.get("status") != "OK":
             raise MassiveError(f"grouped daily status={data.get('status')} for {day}")
         if data.get("adjusted") is not False:
@@ -135,7 +137,7 @@ class MassiveClient:
         if results:
             self.contracts["grouped_daily_rows"] = True
         today = today or dt.date.today()
-        if (today - day).days >= 2:
+        if not cached and (today - day).days >= 2:
             path.parent.mkdir(parents=True, exist_ok=True)
             with gzip.open(path, "wt", encoding="utf8") as fh:
                 json.dump(data, fh)

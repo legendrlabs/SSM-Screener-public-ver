@@ -86,9 +86,6 @@ def test_manifest_excludes_user_owned_paths(tmp_path):
     assert "docs/anatomy.md" not in paths
     assert "tests/test_anatomy.py" not in paths
     assert "config/default.json" in paths
-    assert not any(path == "research" or path.startswith("research/") for path in paths)
-    assert "docs/anatomy.md" not in paths
-    assert "tests/test_anatomy.py" not in paths
 
 
 def test_manifest_hashes_managed_files(tmp_path):

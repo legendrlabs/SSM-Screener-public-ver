@@ -52,6 +52,7 @@ class Panel:
         self.d_index = {d: k for k, d in enumerate(self.days)}
         self.ok = np.array([symbol_ok(t) for t in self.tickers], dtype=bool)
         self.split_day = np.zeros(self.C.shape, dtype=bool)
+        self._eligible_cache = None
         for t, rows in self.splits.items():
             k = self.t_index.get(t)
             if k is None:
@@ -72,13 +73,16 @@ class Panel:
 
     def eligible_prev(self):
         """Mask (n_days, n_tickers): a valid day-i comparison against close i-1."""
+        if self._eligible_cache is not None:
+            return self._eligible_cache
         m = np.zeros(self.C.shape, dtype=bool)
         prev_c, prev_v = self.C[:-1], self.V[:-1]
         with np.errstate(invalid="ignore"):
             m[1:] = (np.isfinite(prev_c) & (prev_c >= MIN_PREV_CLOSE) & np.isfinite(prev_v) & (prev_v > 0)
                      & np.isfinite(self.C[1:]) & np.isfinite(self.H[1:])
                      & np.isfinite(self.V[1:]) & (self.V[1:] > 0) & ~self.split_day[1:])
-        return m & self.ok[None, :]
+        self._eligible_cache = m & self.ok[None, :]
+        return self._eligible_cache
 
     def ratios(self):
         rc = np.full(self.C.shape, np.nan)
@@ -122,11 +126,13 @@ def build_panel(days, per_day_bars, splits_rows, tickers=None):
     for r in splits_rows or []:
         try:
             day = dt.date.fromisoformat(r["execution_date"])
+            ticker = str(r["ticker"]).strip()
             s_from, s_to = float(r["split_from"]), float(r["split_to"])
         except (KeyError, TypeError, ValueError):
-            continue
-        if s_from > 0 and s_to > 0:
-            splits.setdefault(r["ticker"], []).append((day, s_from, s_to))
+            raise ValueError("split rows must contain ticker, execution_date, split_from and split_to") from None
+        if not ticker or s_from <= 0 or s_to <= 0:
+            raise ValueError("split rows must contain a ticker and positive split ratios")
+        splits.setdefault(ticker, []).append((day, s_from, s_to))
     for rows in splits.values():
         rows.sort()
     return Panel(list(days), tickers, O, H, C, V, splits)

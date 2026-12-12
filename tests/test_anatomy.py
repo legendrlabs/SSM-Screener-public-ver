@@ -114,7 +114,8 @@ def test_controls_never_include_spikes_and_are_seeded():
     bars = flat_bars(30, tickers)
     bars[20][tickers[0]] = (2, 6, 6, 1e6)
     panel = P.build_panel(days, bars, [])
-    events, hit = P.detect_events(panel)+    a, _ = P.sample_controls(panel, events, hit, per_event=5, seed=3)
+    events, hit = P.detect_events(panel)
+    a, _ = P.sample_controls(panel, events, hit, per_event=5, seed=3)
     b, _ = P.sample_controls(panel, events, hit, per_event=5, seed=3)
     assert a == b
     assert {c["kind"] for c in a} == {"random", "matched"}
@@ -365,3 +366,35 @@ def test_massive_bearer_auth_falls_back_to_query_key(tmp_path):
     assert session.calls[0][2].get("Authorization") == "Bearer secret"
     assert session.calls[1][1]["apiKey"] == "secret"
     assert "Authorization" not in session.calls[1][2]
+
+
+
+def test_cached_grouped_daily_payload_is_revalidated_and_marks_contracts(tmp_path):
+    day = dt.date(2026, 1, 5)
+    payload = {"status": "OK", "adjusted": False, "resultsCount": 1,
+               "results": [{"T": "AAA", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}]}
+    path = tmp_path / "grouped" / f"{day.isoformat()}.json.gz"
+    path.parent.mkdir(parents=True)
+    with gzip.open(path, "wt", encoding="utf8") as fh:
+        json.dump(payload, fh)
+    client = MassiveClient(api_key="k", cache_dir=tmp_path, session=FakeSession([]))
+    client.grouped_daily(day, today=dt.date(2026, 2, 1))
+    assert client.contracts["grouped_daily_metadata"] is True
+    assert client.contracts["grouped_daily_rows"] is True
+    assert client.request_count == 0
+
+
+def test_build_panel_rejects_malformed_split_rows():
+    days = trading_days(5)
+    bars = flat_bars(5, ["AAA"])
+    with pytest.raises(ValueError, match="split rows"):
+        P.build_panel(days, bars, [{"ticker": "AAA", "execution_date": days[2].isoformat(),
+                                    "split_from": 0, "split_to": 1}])
+
+
+def test_zero_control_feature_rate_is_data_hold():
+    events = [{"x": True}] * 40
+    controls = [{"x": False}] * 40
+    row = lift_table(events, controls, ["x"])[0]
+    assert row["lift"] is None
+    assert row["status"] == "DATA_HOLD:ZERO_CONTROL_RATE"
