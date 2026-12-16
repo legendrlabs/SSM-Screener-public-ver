@@ -73,10 +73,11 @@ jobs:
           python-version: '3.11'
           cache: pip
 
-      - name: Verify manual lookback input
+      - name: Validate scan request
         id: input
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_DAYS: ${{ inputs.days || '7' }}
           REQUESTED_MODE: ${{ inputs.mode || 'auto' }}
         run: |
@@ -90,6 +91,29 @@ jobs:
             *) echo "::error::days must be 1, 3, 7, 14, or 30"; exit 1 ;;
           esac
           echo "days=$REQUESTED_DAYS" >> "$GITHUB_OUTPUT"
+
+      - name: Record request provenance
+        env:
+          REQUEST_ID: ${{ steps.input.outputs.request_id }}
+          REQUEST_MODE: ${{ steps.input.outputs.mode }}
+          REQUEST_DAYS: ${{ steps.input.outputs.days }}
+        run: |
+          mkdir -p "$SSM_OUT"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          keys = ("REQUEST_ID", "REQUEST_MODE", "REQUEST_DAYS", "GITHUB_RUN_ID", "GITHUB_SHA", "GITHUB_EVENT_NAME")
+          Path(os.environ["SSM_OUT"], "request_provenance.json").write_text(json.dumps({k: os.environ.get(k) for k in keys}, indent=2))
+          PY
+
+      - name: Upload validation-only receipt
+        if: steps.input.outputs.mode == 'validate'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssm-request-validation-${{ github.run_id }}
+          path: /tmp/ssm-output/request_provenance.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Restore previous verified checkpoint or select full scan
         if: steps.input.outputs.mode != 'validate'
@@ -145,6 +169,7 @@ jobs:
             python scripts/run_ssm.py scan --days "$SCAN_DAYS" --out "$SSM_OUT"
           fi
           echo "$SCAN_DAYS" > /tmp/ssm-scan-days
+          cp /tmp/ssm-prior/scan_plan.json "$SSM_OUT/request_scan_plan.json"
 
       - name: Validate same-run outputs and record scan provenance
         if: steps.input.outputs.mode != 'validate'
