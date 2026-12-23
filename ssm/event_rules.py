@@ -78,21 +78,35 @@ _OBJECT = (r'(?P<object>[^,;.]{1,80}?)(?=\s+(?:pursuant|for|to|from|under|'
            r'occurred)\b|[,;.]|$)')
 
 
+# A named company as the object ("acquisition of Seller Corp") is explicit
+# evidence of a business transaction even without an asset word.
+ENTITY_OBJECT = re.compile(
+    r'\b(?:corp|corporation|inc|llc|ltd|limited|company|holdings|'
+    r'group|partners|lp|llp)\b\.?$', re.I)
+# Objects that are never an asset/business disposition by themselves:
+# ordinary-course subscription sales, debt issuance to investors, and a
+# reporting person's noncontrolling stake are revenue, financing, and a
+# securities position change respectively.
+NON_ASSET_OBJECT = re.compile(
+    r'\bsubscriptions?\b|\bunsecured debt\b|\bdebt securities\b|'
+    r'\bnon[- ]?controlling (?:interest|stake|equity)\b|'
+    r'\bminority (?:interest|stake)\b', re.I)
+
+
 def _asset_object_ok(transaction, obj):
     obj = obj.strip()
     if not obj or SECURITIES_OBJECT.search(obj):
         return False
+    if NON_ASSET_OBJECT.search(obj):
+        return False
+    # Explicit evidence only: the object itself must name assets, a
+    # business/division/segment/operations being transferred, or a
+    # specific company being acquired or sold. A bare sale/acquisition/
+    # disposition of anything else (subscriptions, debt, a stake, "the
+    # transaction") proves nothing about an asset deal.
     if ASSET_OBJECT.search(obj):
         return True
-    # "completed the acquisition of Seller Corp" names the acquired
-    # business without an asset word; a bare purchase needs an asset
-    # object, and generic objects ("the transaction/offering") prove
-    # nothing about an asset deal.
-    if transaction == 'purchase':
-        return False
-    return not re.search(
-        r'\b(?:transaction|offering|financing|placement|investment|agreement|'
-        r'merger|repurchase|redemption)\b', obj, re.I)
+    return bool(ENTITY_OBJECT.search(obj))
 
 
 def _clauses(sentence):

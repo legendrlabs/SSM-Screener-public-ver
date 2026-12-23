@@ -158,3 +158,38 @@ def test_closing_of_warrant_purchase_is_not_asset_deal():
             "on December 1, 2026.")
     label, proof, _ = classify_event(text)
     assert label != "ASSET_SALE_ACQUISITION"
+
+
+def test_maintenance_subscription_sale_is_not_asset_deal():
+    # Selling subscriptions is ordinary-course revenue, not a disposition
+    # of assets or a business unit.
+    text = ("The Company completed the sale of maintenance subscriptions "
+            "to enterprise customers during the quarter.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+
+
+def test_unsecured_debt_issuance_is_not_asset_deal():
+    # Issuing unsecured debt to investors is a financing, not an asset sale.
+    text = ("The Company completed the sale of unsecured debt to investors "
+            "for aggregate proceeds of $50 million.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+
+
+def test_reporting_person_noncontrolling_stake_sale_is_not_asset_deal():
+    # A reporting person's sale of a noncontrolling stake is a securities
+    # position change, not an issuer asset disposition.
+    text = ("The reporting person completed the sale of its noncontrolling "
+            "interest in the Company to institutional investors.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+
+
+def test_completed_acquisition_of_named_company_still_recognized():
+    # Acquiring a named company is an asset/business transaction even
+    # without an asset word in the object phrase.
+    text = "The Company completed the acquisition of Seller Corp."
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert event_status(text, label, proof) == "COMPLETED"
