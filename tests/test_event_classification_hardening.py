@@ -197,6 +197,63 @@ def test_noncontrolling_membership_interest_in_llc_is_not_asset_deal():
     assert label != "ASSET_SALE_ACQUISITION"
 
 
+BETR_8K = (
+    "Item 1.01 Entry into a Material Definitive Agreement. "
+    "On December 16, 2026, Better Home & Finance Holding Company (the "
+    "\"Company\") and its subsidiary, Better Finance, Ltd (collectively, "
+    "the \"Sellers\") entered into a definitive share purchase agreement "
+    "(the \"Share Purchase Agreement\") with B Singh Capital Ltd (the "
+    "\"Purchaser\"). Under the Share Purchase Agreement, the Sellers "
+    "agreed to sell, and the Purchaser agreed to acquire, all of the "
+    "issued shares of Birmingham Bank Limited (\"Birmingham Bank\"), a "
+    "wholly owned UK bank subsidiary of the Company. "
+    "As previously announced, the buyer consortium funded £10 million "
+    "into escrow in October 2026 in connection with the proposed "
+    "transaction. Completion of the transaction is subject to receipt "
+    "of required regulatory approvals, including approval from the UK "
+    "Prudential Regulation Authority, and satisfaction of other "
+    "customary closing conditions. The Company expects the transaction "
+    "to close in the first quarter of 2027.")
+
+BETR_PRESS_RELEASE = (
+    "Better and B Singh Capital Sign Agreement for Sale of Birmingham "
+    "Bank; PRA Approval Process Underway. Completes the sale process "
+    "for Better's UK bank subsidiary; expected to close in the first "
+    "quarter of 2027, subject to PRA approvals. "
+    "Better Home & Finance Holding Company today announced that it has "
+    "entered into a definitive share purchase agreement to sell 100% of "
+    "Birmingham Bank Limited (\"Birmingham Bank\"), Better's UK bank "
+    "subsidiary, to B Singh Capital Limited, subject to regulatory "
+    "approval. B Singh Capital funded £10 million in October 2026 for "
+    "Tier 2 capital as part of the transaction which was previously "
+    "approved by the PRA. Better will sell 100% of its interests in "
+    "Birmingham Bank for a gross consideration of 0.95x Tangible Net "
+    "Asset Value as of the closing date of the sale. Completion is "
+    "subject to regulatory approvals, and to other customary closing "
+    "conditions. The transaction is expected to be completed in the "
+    "first quarter of 2027.")
+
+
+@pytest.mark.parametrize("text", [BETR_8K, BETR_PRESS_RELEASE,
+                                  BETR_8K + " " + BETR_PRESS_RELEASE])
+def test_betr_wholly_owned_subsidiary_sale_signed_not_completed(text):
+    # Selling 100% / all issued shares of a wholly owned subsidiary is
+    # an asset/business disposition, but escrow funding before
+    # regulatory approval is not the transaction closing.
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert proof < 3
+    assert event_status(text, label, proof) == "SIGNED"
+
+
+def test_escrow_funding_alone_is_not_completion():
+    text = ("The buyer consortium funded $10 million into escrow in "
+            "connection with the proposed transaction.")
+    label, proof, _ = classify_event(text)
+    assert proof < 3
+    assert event_status(text, label, proof) != "COMPLETED"
+
+
 def test_completed_acquisition_of_named_company_still_recognized():
     # Acquiring a named company is an asset/business transaction even
     # without an asset word in the object phrase.

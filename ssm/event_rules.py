@@ -49,6 +49,13 @@ ASSET_TRANSACTION = re.compile(
     r'(?:the |its |certain |substantially all )?(?:[\w-]+ ){0,4}?(?:assets?|business|division|'
     r'subsidiar\w*|segment|operations)|(?:sold|acquired|purchased) (?:the |its |certain )?'
     r'(?:[\w-]+ ){0,4}?(?:assets?|business|division|subsidiar\w*|segment|operations)|'
+    # Selling a whole subsidiary (100% / all issued shares of a wholly
+    # owned subsidiary) is a business disposition, unlike a reporting
+    # person's noncontrolling stake in the issuer.
+    r'(?:sell|sale of|acquire|acquisition of|disposition of).{0,60}?'
+    r'(?:100%|all of the issued shares|all issued shares|'
+    r'all of the outstanding shares).{0,120}?subsidiar\w*|'
+    r'(?:sale|disposition) of (?:the |its )?(?:[\w-]+ ){0,4}?subsidiar\w*|'
     r'completion of (?:acquisition or disposition|disposition or acquisition) of assets', re.I)
 
 
@@ -346,7 +353,8 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
     elif re.search(r'(?:entered into|executed|signed).{0,140}securities purchase agreement', t):
         anchor = 'STRATEGIC_INVESTMENT_PIPE'
     elif asset_transaction_evidence(t) and re.search(
-            r'(?:entered into|signed|executed).{0,180}asset purchase agreement', t):
+            r'(?:entered into|signed|executed).{0,180}(?:asset purchase agreement|'
+            r'definitive (?:share|stock) purchase agreement)', t):
         anchor = 'ASSET_SALE_ACQUISITION'
     elif asset_closing_evidence(t):
         anchor = 'ASSET_SALE_ACQUISITION'
@@ -375,6 +383,14 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
                 # Securities trades effected/completed by reporting persons
                 # do not complete an issuer transaction.
                 if SECURITIES_CONTEXT.search(sentence) and not asset_transaction_evidence(sentence):
+                    continue
+                # Funding escrow (or a capital tranche) before closing
+                # conditions are met is not the transaction closing.
+                if (re.search(r'\bfunded\b', sentence)
+                        and re.search(r'\bescrow\b', sentence)
+                        and not re.search(r'\bclosed\b|\bconsummated\b|'
+                                          r'\bcompleted\b|\beffected\b',
+                                          sentence)):
                     continue
                 proof = max(proof, 3)
         if re.search(r"\bgo-live\b|\bcommenced operations\b|\brevenue recognized\b|\bcommercial operations\b|\bplaced into service\b", t): proof = max(proof, 4)
