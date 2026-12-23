@@ -33,6 +33,62 @@ def completed_merger(t):
     return bool(closing_evidence(t))
 
 
+# Securities trades by reporting persons are not issuer asset transactions.
+# Ownership filings use acquisition/disposition vocabulary for shares, so an
+# asset label needs an asset/business object, never share language alone.
+SECURITIES_CONTEXT = re.compile(
+    r'beneficial ownership|reporting persons?|shares? of (?:common )?stock|'
+    r'(?:sales?|purchases?|transactions?) (?:of|in) (?:common )?(?:stock|shares)|'
+    r'common (?:shares|stock)|open market|item 5\(c\)|dispose or direct the disposition|'
+    r'power to (?:vote|dispose)', re.I)
+ASSET_OBJECT = re.compile(
+    r'\bassets?\b|\bbusiness\b|\bdivision\b|\bsubsidiar\w*\b|\bsegment\b|'
+    r'\bproperties\b|\boperations\b|\bplants?\b|\bfacilit\w*\b', re.I)
+ASSET_TRANSACTION = re.compile(
+    r'asset (?:purchase|sale) agreement|(?:sale|acquisition|disposition|purchase) of '
+    r'(?:the |its |certain |substantially all )?(?:[\w-]+ ){0,4}?(?:assets?|business|division|'
+    r'subsidiar\w*|segment|operations)|(?:sold|acquired|purchased) (?:the |its |certain )?'
+    r'(?:[\w-]+ ){0,4}?(?:assets?|business|division|subsidiar\w*|segment|operations)|'
+    r'completion of (?:acquisition or disposition|disposition or acquisition) of assets', re.I)
+
+
+def asset_transaction_evidence(t):
+    """Operative asset/business deal clauses, excluding securities trades."""
+    evidence = []
+    for sentence in sentences(t):
+        if ASSET_TRANSACTION.search(sentence) and not re.search(
+                r'\bif\b|\bwould\b|\bmay\b|\bpropos\w*\b|\bconsider\w*\b', sentence, re.I):
+            evidence.append(sentence)
+    return evidence
+
+
+def asset_closing_evidence(t):
+    """Past-tense closing of an asset/business transaction itself.
+
+    Share sales "effected" by reporting persons, a completed share purchase,
+    or completion of an unrelated filing never close an asset deal.
+    """
+    closing = re.compile(
+        r'\b(?:completed|consummated|closed|effected)\b.{0,100}?(?:sale|acquisition|'
+        r'disposition|purchase)\b|(?:sale|acquisition|disposition|purchase)\b.{0,60}?'
+        r'\b(?:was |were |has been |have been )?(?:completed|consummated|closed|effected)\b|'
+        r'\bclosing\b.{0,60}?\b(?:occurred|completed)\b', re.I)
+    for sentence in sentences(t):
+        if not closing.search(sentence):
+            continue
+        if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|\bexpected\b|'
+                     r'\banticipat\w*\b|\bsubject to\b|\bupon\b', sentence, re.I):
+            continue
+        if ASSET_OBJECT.search(sentence) and ASSET_TRANSACTION.search(sentence):
+            return sentence
+        # "completed the sale of its oxygen rental business" is caught above;
+        # a bare completed sale/acquisition with an asset object nearby counts,
+        # but a securities-only sentence never does.
+        if ASSET_OBJECT.search(sentence) and not SECURITIES_CONTEXT.search(sentence):
+            return sentence
+    return None
+
+
 def merger_parent_name(t):
     # Bind the legal entity immediately preceding Parent, never across a clause.
     parent = re.search(r'\b([A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z][A-Za-z0-9&.-]*){0,6},?\s+(?:Inc\.|Corporation|Corp\.|Limited|Ltd\.))'
@@ -202,7 +258,10 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         anchor = 'DEBT_RESTRUCTURING'
     elif re.search(r'(?:entered into|executed|signed).{0,140}securities purchase agreement', t):
         anchor = 'STRATEGIC_INVESTMENT_PIPE'
-    elif re.search(r'(?:entered into|signed|executed).{0,180}asset purchase agreement|completed.{0,80}(?:sale|acquisition)', t):
+    elif asset_transaction_evidence(t) and re.search(
+            r'(?:entered into|signed|executed).{0,180}asset purchase agreement', t):
+        anchor = 'ASSET_SALE_ACQUISITION'
+    elif asset_closing_evidence(t):
         anchor = 'ASSET_SALE_ACQUISITION'
     elif re.search(r'(?:forward|reverse) (?:stock|share) split', t):
         anchor = 'LISTING_CAPITAL_STRUCTURE'
@@ -213,6 +272,10 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         hits = sum(bool(re.search(p, t)) for p in pats)
         if hits:
             scores[label] = hits
+    # Keyword hits alone never make an asset deal: acquisition/disposition
+    # of shares or beneficial ownership is a securities transaction.
+    if 'ASSET_SALE_ACQUISITION' in scores and not asset_transaction_evidence(t):
+        del scores['ASSET_SALE_ACQUISITION']
     label = anchor or (max(scores, key=scores.get) if scores else "OTHER")
     proof = 0
     nonbinding = bool(re.search(r"\bnon[- ]binding\b|\bletter of intent\b|\bpreliminary\b|\bexplor(?:e|ing)\b|\bconsidering\b", t))
@@ -222,6 +285,10 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         if re.search(r"\bdefinitive agreement\b|\bbinding agreement\b|\bentered into\b|\bexecuted\b|\bsigned\b", t): proof = max(proof, 2)
         for sentence in re.split(r'(?<=[.;])\s+', t):
             if re.search(r'\bclosed\b|\bconsummated\b|\bcompleted\b|\bfunded\b|\beffected\b', sentence) and not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|\bexpected\b|\banticipat\w*\b|\bsubject to\b|\bupon\b', sentence):
+                # Securities trades effected/completed by reporting persons
+                # do not complete an issuer transaction.
+                if SECURITIES_CONTEXT.search(sentence) and not asset_transaction_evidence(sentence):
+                    continue
                 proof = max(proof, 3)
         if re.search(r"\bgo-live\b|\bcommenced operations\b|\brevenue recognized\b|\bcommercial operations\b|\bplaced into service\b", t): proof = max(proof, 4)
     if label in MERGER_KINDS and proof >= 3:
@@ -230,6 +297,10 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
             proof = 2
     if label in MERGER_KINDS and completed_merger(t):
         proof = 3
+    if label == 'ASSET_SALE_ACQUISITION':
+        # Same discipline as mergers: COMPLETED needs closing evidence for
+        # the asset/business transaction itself (e.g. 8-K Item 2.01).
+        proof = 3 if asset_closing_evidence(t) else min(proof, 2)
     if terminal:
         proof = 3
     if anchor == 'LISTING_CAPITAL_STRUCTURE' and adopted_rights_plan(t):

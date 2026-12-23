@@ -1,0 +1,109 @@
+"""Ownership filings report securities trades, not issuer asset transactions.
+
+Regression for the NRC Schedule 13D/A false positive: trust open-market
+share sales described as "effected" were classified
+ASSET_SALE_ACQUISITION / COMPLETED.
+"""
+import json
+from pathlib import Path
+
+import pytest
+
+from ssm.event_rules import classify_event
+from ssm.events import event_status, review_material_events
+
+FIXTURES = Path(__file__).parent / "fixtures" / "ownership"
+NRC = [
+    ("nrc_20261106_13da_amend5.xml", "0001008886-26-000231", "2026-11-06"),
+    ("nrc_20261124_13da_amend6.xml", "0001008886-26-000254", "2026-11-24"),
+    ("nrc_20261221_13da_amend7.xml", "0001008886-26-000270", "2026-12-21"),
+]
+
+
+@pytest.mark.parametrize("name,accession,filed", NRC)
+def test_nrc_ownership_body_is_not_asset_transaction(name, accession, filed):
+    text = (FIXTURES / name).read_text(encoding="utf-8")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+    assert event_status(text, label, proof) != "COMPLETED"
+    assert proof < 3
+
+
+class _Sec:
+    def __init__(self, text):
+        self._text = text
+
+    def submissions(self, cik):
+        return {"filings": {"recent": {"form": [], "filingDate": [],
+                                       "accessionNumber": [], "primaryDocument": [],
+                                       "items": []}}}
+
+    def submission_text(self, filename):
+        return self._text
+
+
+@pytest.mark.parametrize("name,accession,filed", NRC)
+def test_nrc_review_preserves_ownership_change(name, accession, filed):
+    text = (FIXTURES / name).read_text(encoding="utf-8")
+    filing = {"cik": "70487", "form": "SCHEDULE 13D/A", "filed": filed,
+              "accession": accession,
+              "filename": f"edgar/data/70487/{accession.replace('-', '')}/primary_doc.xml"}
+    cfg = json.load(open("config/default.json"))
+    selected, reviewed, warnings = review_material_events(_Sec(text), "70487", filing, cfg)
+    assert not warnings
+    assert selected["event_type"] == "OWNERSHIP_CHANGE"
+    assert selected["event_status"] != "COMPLETED"
+    assert selected["event_proof"] < 3
+    # Party distinction is recorded: reporting persons trade issuer shares;
+    # the issuer is not a party to an asset transaction here.
+    assert selected["terms"]["transaction_subject"] == "SECURITIES"
+    assert selected["terms"]["issuer_is_transaction_party"] is False
+
+
+def test_securities_disposition_language_is_not_asset_evidence():
+    text = ("The reporting persons have sole power to vote or direct the vote and "
+            "sole power to dispose or direct the disposition of the shares of "
+            "common stock beneficially owned. The following sales of common stock "
+            "were effected in open market transactions. This statement relates to "
+            "the acquisition of beneficial ownership.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+    assert proof < 3
+
+
+def test_asset_sale_signed_not_completed_without_closing_evidence():
+    text = ("Item 1.01 The Company entered into an Asset Purchase Agreement to sell "
+            "its oxygen rental business for $40 million in cash. The closing is "
+            "subject to regulatory approval and is expected next quarter.")
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert event_status(text, label, proof) == "SIGNED"
+
+
+def test_asset_sale_completed_with_real_closing_evidence():
+    text = ("Item 2.01 On December 1, 2026, the Company completed the sale of its "
+            "oxygen rental business pursuant to the Asset Purchase Agreement for "
+            "$40 million in cash. The disposition of the business assets closed "
+            "on that date.")
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert proof >= 3
+    assert event_status(text, label, proof) == "COMPLETED"
+
+
+def test_asset_acquisition_completed_8k_201():
+    text = ("Item 2.01 Completion of Acquisition or Disposition of Assets. "
+            "The Company completed its acquisition of the manufacturing assets "
+            "and related business of Seller Corp for $25 million in cash.")
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert event_status(text, label, proof) == "COMPLETED"
+
+
+def test_share_purchase_completion_is_not_asset_completion():
+    text = ("The investor completed the purchase of 2,000,000 shares of common "
+            "stock in open market transactions. The acquisition of beneficial "
+            "ownership was effected through brokers.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+    assert event_status(text, label, proof) != "COMPLETED"

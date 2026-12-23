@@ -6,6 +6,15 @@ from .transactions import reduce_transactions, normalized_kind, closing_evidence
 
 from .event_rules import classify_event, operative_text, liquidation_evidence, adopted_rights_plan, resale_registration, closed_debt_equity_exchange, merger_share_consideration, merger_cash_consideration, merger_parent_name, completed_merger, MERGER_KINDS
 
+# Ownership reports describe reporting persons' securities positions/trades.
+# Their body vocabulary (acquisition/disposition of shares) must never
+# reclassify the issuer event; third-party proposals are handled only by
+# the separate ma_discovery path with independent transaction evidence.
+OWNERSHIP_FORMS = frozenset({
+    'SC 13D', 'SC 13D/A', 'SCHEDULE 13D', 'SCHEDULE 13D/A',
+    'SC 13G', 'SC 13G/A', 'SCHEDULE 13G', 'SCHEDULE 13G/A',
+})
+
 PRIORITY = {'TERMINAL_MERGER': 110, 'MERGER_TERMINATED': 105,
             'LIQUIDATION_DISTRIBUTION': 100, 'MERGER_CASH_CVR': 90, 'REVERSE_MERGER_CVR': 90, 'MERGER_CVR_UNVERIFIED': 85,
             'MERGER_REVERSE_MERGER': 85, 'MERGER_UNVERIFIED':85, 'MERGER_CASH':85, 'MERGER_STOCK_CVR':85,
@@ -292,6 +301,19 @@ def _read_event_filing(sec, cik, filing):
                 if doc['type'].startswith('EX-99'):lifecycle_narratives.append(operative_text(exhibit))
     narrative = '\n'.join(narratives)
     lifecycle='\n'.join(lifecycle_narratives)
+    if filing.get('form') in OWNERSHIP_FORMS:
+        # Preserve the metadata classification. The issuer is the subject
+        # company, reporting persons are the traders, and the transaction
+        # subject is securities -- not issuer assets or business.
+        terms = {'transaction_subject': 'SECURITIES',
+                 'issuer_is_transaction_party': False,
+                 'reporting_person_securities_activity': True}
+        return {**filing, 'event_type': 'OWNERSHIP_CHANGE', 'event_proof': 1,
+                'event_status': 'UNKNOWN',
+                'summary': f"{filing.get('form')} ownership filing",
+                'terms': terms, 'sources': sources, 'term_sources': term_sources,
+                'text': primary, 'combined_text': text, 'narrative': narrative,
+                'lifecycle_narrative': lifecycle}
     label, proof, summary = classify_event(lifecycle, cleaned=True)
     terms=event_terms(narrative,label,cleaned=True)
     label=normalized_kind(label,terms,narrative)
