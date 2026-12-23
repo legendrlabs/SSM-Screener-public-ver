@@ -33,6 +33,248 @@ def completed_merger(t):
     return bool(closing_evidence(t))
 
 
+# Securities trades by reporting persons are not issuer asset transactions.
+# Ownership filings use acquisition/disposition vocabulary for shares, so an
+# asset label needs an asset/business object, never share language alone.
+SECURITIES_CONTEXT = re.compile(
+    r'beneficial ownership|reporting persons?|shares? of (?:common )?stock|'
+    r'(?:sales?|purchases?|transactions?) (?:of|in) (?:common )?(?:stock|shares)|'
+    r'common (?:shares|stock)|open market|item 5\(c\)|dispose or direct the disposition|'
+    r'power to (?:vote|dispose)', re.I)
+ASSET_OBJECT = re.compile(
+    r'\bassets?\b|\bbusiness\b|\bdivision\b|\bsubsidiar\w*\b|\bsegment\b|'
+    r'\bproperties\b|\boperations\b|\bplants?\b|\bfacilit\w*\b', re.I)
+ASSET_TRANSACTION = re.compile(
+    r'asset (?:purchase|sale) agreement|(?:sale|acquisition|disposition|purchase) of '
+    r'(?:the |its |certain |substantially all )?(?:[\w-]+ ){0,4}?(?:assets?|business|division|'
+    r'subsidiar\w*|segment|operations)|(?:sold|acquired|purchased) (?:the |its |certain )?'
+    r'(?:[\w-]+ ){0,4}?(?:assets?|business|division|subsidiar\w*|segment|operations)|'
+    # Selling a whole subsidiary (100% / all issued shares of a wholly
+    # owned subsidiary) is a business disposition, unlike a reporting
+    # person's noncontrolling stake in the issuer.
+    r'(?:sell|sale of|acquire|acquisition of|disposition of).{0,60}?'
+    r'(?:100%|all of the issued shares|all issued shares|'
+    r'all of the outstanding shares).{0,120}?subsidiar\w*|'
+    r'(?:sale|disposition) of (?:the |its )?(?:[\w-]+ ){0,4}?subsidiar\w*|'
+    r'completion of (?:acquisition or disposition|disposition or acquisition) of assets', re.I)
+
+
+def asset_transaction_evidence(t):
+    """Operative asset/business deal clauses, excluding securities trades."""
+    evidence = []
+    for sentence in sentences(t):
+        if ASSET_TRANSACTION.search(sentence) and not re.search(
+                r'\bif\b|\bwould\b|\bmay\b|\bpropos\w*\b|\bconsider\w*\b', sentence, re.I):
+            evidence.append(sentence)
+    return evidence
+
+
+# The object of a closing verb decides what closed. Securities objects
+# (shares, warrants, notes...) never close an asset deal, and asset words
+# elsewhere in the sentence (a signed agreement in another clause, a use
+# of proceeds such as "to finance its operations") do not supply one.
+SECURITIES_OBJECT = re.compile(
+    r'\b(?:shares?|stock|warrants?|options?|notes?|securities|units?|bonds?|'
+    r'debentures?|beneficial ownership|convertible|preferred|common stock)\b', re.I)
+_CLOSING_VERB = r'(?:completed|consummated|closed|effected)'
+_TRANSACTION_NOUN = r'(?:sale|acquisition|disposition|purchase)'
+# Object phrase after "of": stop at purpose/price/source adjuncts so words
+# there ("to finance its operations", "for cash") are not the object.
+_OBJECT = (r'(?P<object>[^,;.]{1,80}?)(?=\s+(?:pursuant|for|to|from|under|'
+           r'in connection|as contemplated|was|were|has been|have been|'
+           r'occurred)\b|[,;.]|$)')
+
+
+# A named company as the object ("acquisition of Seller Corp") is explicit
+# evidence of a business transaction even without an asset word.
+ENTITY_OBJECT = re.compile(
+    r'\b(?:corp|corporation|inc|llc|ltd|limited|company|holdings|'
+    r'group|partners|lp|llp)\b\.?$', re.I)
+# Objects that are never an asset/business disposition by themselves:
+# ordinary-course subscription sales, debt issuance to investors, and a
+# reporting person's noncontrolling stake are revenue, financing, and a
+# securities position change respectively.
+NON_ASSET_OBJECT = re.compile(
+    r'\bsubscriptions?\b|\bunsecured debt\b|\bdebt securities\b|'
+    r'\bnon[- ]?controlling (?:membership )?(?:interest|stake|equity)\b|'
+    r'\bminority (?:membership )?(?:interest|stake)\b|'
+    r'\bmembership interests?\b', re.I)
+# An interest/stake IN an entity is a position in that entity, not the
+# entity itself: "non-controlling membership interest in an affiliated
+# LLC" must not borrow the trailing LLC suffix as company-acquisition
+# evidence. Only an object that is the entity ("acquisition of Seller
+# Corp") counts.
+STAKE_IN_ENTITY = re.compile(
+    r'\b(?:interest|stake|equity) in\b.{0,60}\b(?:corp|corporation|inc|'
+    r'llc|ltd|limited|company|holdings|group|partners|lp|llp)\b\.?$', re.I)
+
+
+def _asset_object_ok(transaction, obj):
+    obj = obj.strip()
+    if not obj or SECURITIES_OBJECT.search(obj):
+        return False
+    if NON_ASSET_OBJECT.search(obj):
+        return False
+    if STAKE_IN_ENTITY.search(obj):
+        return False
+    # Explicit evidence only: the object itself must name assets, a
+    # business/division/segment/operations being transferred, or a
+    # specific company being acquired or sold. A bare sale/acquisition/
+    # disposition of anything else (subscriptions, debt, a stake, "the
+    # transaction") proves nothing about an asset deal.
+    if ASSET_OBJECT.search(obj):
+        return True
+    return bool(ENTITY_OBJECT.search(obj))
+
+
+def _clauses(sentence):
+    return re.split(r';\s*|,\s+(?:and|but|while|whereas)\s+|'
+                    r'\s+(?:while|whereas)\s+', sentence)
+
+
+def asset_closing_evidence(t):
+    """Past-tense closing bound to an asset/business transaction object.
+
+    The closing verb must govern the asset transaction itself, in the
+    same clause: a share purchase completed in another clause, or asset
+    vocabulary elsewhere in the sentence, never closes an asset deal.
+    """
+    patterns = [
+        # completed/closed the sale|acquisition|disposition|purchase of X
+        re.compile(r'\b' + _CLOSING_VERB + r'\b(?:\s+on)?\s+(?:the\s+|its\s+|'
+                   r'their\s+)?(?P<txn>' + _TRANSACTION_NOUN + r')\s+of\s+' +
+                   _OBJECT, re.I),
+        # the sale|acquisition|disposition|purchase of X was completed
+        # (the object phrase ends before was/were/has been/have been)
+        re.compile(r'\b(?P<txn>' + _TRANSACTION_NOUN + r')\s+of\s+' +
+                   _OBJECT + r'\s+(?:was|were|has been|have been)\s+' +
+                   _CLOSING_VERB + r'\b', re.I),
+        # the closing of the sale|acquisition|disposition|purchase of X
+        # occurred -- same asset-object test as every other pattern, so
+        # closing a warrant/share purchase is not an asset closing
+        re.compile(r'\bclosing\s+of\s+(?:the\s+|its\s+|their\s+)?'
+                   r'(?P<txn>' + _TRANSACTION_NOUN + r')\s+of\s+' +
+                   _OBJECT + r'\s+(?:occurred|was completed|'
+                   r'was consummated|has occurred)\b', re.I),
+    ]
+    # Asset-named closings only. The Item 2.01 caption ("Completion of
+    # Acquisition or Disposition of Assets") is a form heading and is
+    # never closing evidence by itself; the body must report the closing.
+    closing_of = re.compile(
+        r'\bclosing\s+of\s+(?:the\s+)?asset (?:purchase|sale|acquisition|'
+        r'disposition)(?:\s+agreement)?\b[^,;.]{0,40}?'
+        r'\b(?:occurred|completed|consummated|closed)\b|'
+        r'\b(?:completed|consummated|closed)\b(?:\s+on)?\s+(?:the\s+)?'
+        r'asset (?:purchase|sale|acquisition|disposition)(?:\s+agreement)?\b',
+        re.I)
+    # Whole-subsidiary closings: the object is shares, but 100% / all
+    # issued shares of a (wholly owned) subsidiary is the whole business,
+    # so the blanket securities-object exclusion must not block it. The
+    # subsidiary must directly modify the company being sold: it is the
+    # object head ("shares of the wholly owned subsidiary") or an
+    # appositive after a comma ("Birmingham Bank Limited, a wholly
+    # owned subsidiary of the Company"). A subsidiary named as the
+    # subject of a separate clause ("..., and the Company's subsidiary
+    # entered into a lease") is not evidence for this transaction, so
+    # the span may not cross a clause conjunction and the subsidiary
+    # may not be followed by its own verb. A noncontrolling/minority
+    # stake never qualifies. Note "100%" ends in a non-word character,
+    # so no \b may follow it before a space.
+    _whole = (r'(?:100%\s+of\s+(?:the\s+)?(?:issued|outstanding)\s+shares|'
+              r'100%|all of the issued shares|all issued shares|'
+              r'all of the outstanding shares|all outstanding shares|'
+              r'all of the shares)')
+    _to_subsidiary = (r'(?:(?!\s*,\s+(?:and|but)\b|;|'
+                      r'\s+(?:while|whereas)\b)[^.;]){0,160}?'
+                      r'\bsubsidiar\w*\b'
+                      r'(?=\s+(?:of|to|for|in|pursuant)\b|\s*[,.;]|'
+                      r'\s+(?:was|were|has been|have been)\s+'
+                      + _CLOSING_VERB + r'\b|'
+                      r'\s+(?:occurred|has occurred)\b|$)')
+    whole_subsidiary = [
+        re.compile(r'\b' + _CLOSING_VERB + r'\b(?:\s+on)?\s+(?:the\s+|'
+                   r'its\s+|their\s+)?' + _TRANSACTION_NOUN + r'\s+of\s+'
+                   + _whole + _to_subsidiary, re.I),
+        re.compile(r'\b' + _TRANSACTION_NOUN + r'\s+of\s+' + _whole +
+                   _to_subsidiary + r'[^.;]{0,40}?'
+                   r'\b(?:was|were|has been|have been)\s+' +
+                   _CLOSING_VERB + r'\b', re.I),
+        re.compile(r'\bclosing\s+of\s+(?:the\s+|its\s+|their\s+)?' +
+                   _TRANSACTION_NOUN + r'\s+of\s+' + _whole +
+                   _to_subsidiary + r'[^.;]{0,40}?'
+                   r'\b(?:occurred|was completed|was consummated|'
+                   r'has occurred)\b', re.I),
+    ]
+    # Defined-term closings: a filing may define a property/asset
+    # acquisition in one item ("to acquire property operated as a
+    # hotel ... (the "Acquisition")") and report the closing later by
+    # the defined term alone ("the Property Owner completed the
+    # Acquisition"). Bind the term to its definition: the defining
+    # clause must name an asset/property object, so a defined share
+    # purchase never qualifies, and a separate credit amendment in
+    # the same filing is not the closing evidence.
+    # SEC-displayed bodies use curly quotes around defined terms
+    # ((the “Acquisition”)); straight quotes alone miss them.
+    for definition in re.finditer(r'\(the\s+["“](?P<term>[^"”]+)["”]\)',
+                                  t, re.I):
+        prefix = t[max(t.rfind('.', 0, definition.start()),
+                       t.rfind(';', 0, definition.start())) + 1:
+                   definition.start()]
+        asset_match = re.search(
+            r'\b(?:acquire|acquisition|purchase|sale|disposition)\b'
+            r'[^.;]{0,160}?\b(?:property|real estate|hotel|assets?|'
+            r'business|division|segment|facilit\w*|plants?|operations)\b',
+            prefix, re.I)
+        if not asset_match:
+            continue
+        # The securities exclusion applies to the transaction object
+        # only, never to the whole defining sentence: institution
+        # names in the lead-in ("filed with the U.S. Securities and
+        # Exchange Commission (the “SEC”) ... to acquire property
+        # ... (the “Acquisition”)") are not the thing being bought.
+        # A defined share purchase ("to acquire shares of common
+        # stock ... (the “Acquisition”)") still fails here because
+        # the object span itself names securities.
+        object_span = re.sub(
+            r'securities and exchange commission|securities act|'
+            r'exchange act', '', prefix[asset_match.start():], flags=re.I)
+        if SECURITIES_OBJECT.search(object_span):
+            continue
+        term = re.escape(definition.group('term').strip().lower())
+        closing_term = re.compile(
+            r'\b(?:completed|consummated|closed)\b(?:\s+on)?\s+the\s+'
+            + term + r'\b|\bclosing\s+of\s+the\s+' + term +
+            r'\b[^.;]{0,40}?\b(?:occurred|has occurred)\b', re.I)
+        for sentence in sentences(t):
+            if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
+                         r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
+                         r'\bupon\b', sentence, re.I):
+                continue
+            if closing_term.search(sentence):
+                return sentence
+    for sentence in sentences(t):
+        if not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
+                         r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
+                         r'\bupon\b', sentence, re.I):
+            for pattern in whole_subsidiary:
+                match = pattern.search(sentence)
+                if match and not NON_ASSET_OBJECT.search(match.group()):
+                    return sentence
+        for clause in _clauses(sentence):
+            if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
+                         r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
+                         r'\bupon\b', clause, re.I):
+                continue
+            if closing_of.search(clause):
+                return sentence
+            for pattern in patterns:
+                for match in pattern.finditer(clause):
+                    if _asset_object_ok(match.group('txn').lower(),
+                                        match.group('object')):
+                        return sentence
+    return None
+
+
 def merger_parent_name(t):
     # Bind the legal entity immediately preceding Parent, never across a clause.
     parent = re.search(r'\b([A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z][A-Za-z0-9&.-]*){0,6},?\s+(?:Inc\.|Corporation|Corp\.|Limited|Ltd\.))'
@@ -194,6 +436,11 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         anchor='MERGER_UNVERIFIED'
     elif re.search(r'(?:consummated|completed|closed).{0,100}initial public offering', t):
         anchor = 'IPO_COMPLETED'
+    elif asset_closing_evidence(t):
+        # A completed asset/business transaction is the representative
+        # event even when the same filing also amends a credit
+        # agreement to permit it (separate event, Item 1.01 vs 8.01).
+        anchor = 'ASSET_SALE_ACQUISITION'
     elif re.search(r'(?:entered into|amends and restates|executed|amended).{0,300}(?:credit(?: and security)? agreement|loan agreement)', t):
         anchor = 'DEBT_RESTRUCTURING'
     elif re.search(r'exchange agreement', t) and re.search(r'senior notes|principal amount|debt', t):
@@ -202,7 +449,11 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         anchor = 'DEBT_RESTRUCTURING'
     elif re.search(r'(?:entered into|executed|signed).{0,140}securities purchase agreement', t):
         anchor = 'STRATEGIC_INVESTMENT_PIPE'
-    elif re.search(r'(?:entered into|signed|executed).{0,180}asset purchase agreement|completed.{0,80}(?:sale|acquisition)', t):
+    elif asset_transaction_evidence(t) and re.search(
+            r'(?:entered into|signed|executed).{0,180}(?:asset purchase agreement|'
+            r'definitive (?:share|stock) purchase agreement)', t):
+        anchor = 'ASSET_SALE_ACQUISITION'
+    elif asset_closing_evidence(t):
         anchor = 'ASSET_SALE_ACQUISITION'
     elif re.search(r'(?:forward|reverse) (?:stock|share) split', t):
         anchor = 'LISTING_CAPITAL_STRUCTURE'
@@ -213,6 +464,10 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         hits = sum(bool(re.search(p, t)) for p in pats)
         if hits:
             scores[label] = hits
+    # Keyword hits alone never make an asset deal: acquisition/disposition
+    # of shares or beneficial ownership is a securities transaction.
+    if 'ASSET_SALE_ACQUISITION' in scores and not asset_transaction_evidence(t):
+        del scores['ASSET_SALE_ACQUISITION']
     label = anchor or (max(scores, key=scores.get) if scores else "OTHER")
     proof = 0
     nonbinding = bool(re.search(r"\bnon[- ]binding\b|\bletter of intent\b|\bpreliminary\b|\bexplor(?:e|ing)\b|\bconsidering\b", t))
@@ -222,6 +477,18 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         if re.search(r"\bdefinitive agreement\b|\bbinding agreement\b|\bentered into\b|\bexecuted\b|\bsigned\b", t): proof = max(proof, 2)
         for sentence in re.split(r'(?<=[.;])\s+', t):
             if re.search(r'\bclosed\b|\bconsummated\b|\bcompleted\b|\bfunded\b|\beffected\b', sentence) and not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|\bexpected\b|\banticipat\w*\b|\bsubject to\b|\bupon\b', sentence):
+                # Securities trades effected/completed by reporting persons
+                # do not complete an issuer transaction.
+                if SECURITIES_CONTEXT.search(sentence) and not asset_transaction_evidence(sentence):
+                    continue
+                # Funding escrow (or a capital tranche) before closing
+                # conditions are met is not the transaction closing.
+                if (re.search(r'\bfunded\b', sentence)
+                        and re.search(r'\bescrow\b', sentence)
+                        and not re.search(r'\bclosed\b|\bconsummated\b|'
+                                          r'\bcompleted\b|\beffected\b',
+                                          sentence)):
+                    continue
                 proof = max(proof, 3)
         if re.search(r"\bgo-live\b|\bcommenced operations\b|\brevenue recognized\b|\bcommercial operations\b|\bplaced into service\b", t): proof = max(proof, 4)
     if label in MERGER_KINDS and proof >= 3:
@@ -230,6 +497,10 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
             proof = 2
     if label in MERGER_KINDS and completed_merger(t):
         proof = 3
+    if label == 'ASSET_SALE_ACQUISITION':
+        # Same discipline as mergers: COMPLETED needs closing evidence for
+        # the asset/business transaction itself (e.g. 8-K Item 2.01).
+        proof = 3 if asset_closing_evidence(t) else min(proof, 2)
     if terminal:
         proof = 3
     if anchor == 'LISTING_CAPITAL_STRUCTURE' and adopted_rights_plan(t):

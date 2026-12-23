@@ -19,7 +19,8 @@ from .ma_review import issuer_role, variable_tender_terms, offer_spread_gate, co
 from .financial_recapitalization import financial_capital_contexts
 
 OFFERING_FORMS = {"S-1", "S-3", "424B3", "424B5"}
-OWNERSHIP_FORMS = OWNERSHIP_PROPOSAL_FORMS | {"SC 13G", "SC 13G/A"}
+OWNERSHIP_FORMS = OWNERSHIP_PROPOSAL_FORMS | {"SC 13G", "SC 13G/A",
+                                              "SCHEDULE 13G", "SCHEDULE 13G/A"}
 PROXY_FORMS = {"DEF 14A", "PRE 14A"}
 
 def load_json(path):
@@ -123,9 +124,10 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
             # corporate common-share counts or market prices to a bond/fund.
             try:
                 body = sec.submission_text(filing['filename'])
-                c.event_type, c.event_proof, c.event_summary = classify_event(body)
-                c.event_status = event_status(body, c.event_type, c.event_proof)
-                c.event_terms = event_terms(body, c.event_type)
+                if filing.get('form') not in OWNERSHIP_FORMS:
+                    c.event_type, c.event_proof, c.event_summary = classify_event(body)
+                    c.event_status = event_status(body, c.event_type, c.event_proof)
+                    c.event_terms = event_terms(body, c.event_type)
                 c.event_sources = ['https://www.sec.gov/Archives/' + filing['filename']]
             except Exception as exc:
                 c.event_review_complete = False
@@ -240,13 +242,16 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
         c.data_warnings.append(f"Filing-text retrieval error: {e}")
 
     if txt:
-        label, proof, summary = classify_event(txt)
-        if label != "OTHER" and not selected:
-            c.event_type = label
-        if not selected:
-            c.event_proof = max(c.event_proof, proof)
-        if summary and not selected:
-            c.event_summary = summary
+        # Ownership bodies never reclassify the issuer event; only
+        # independent transaction evidence (ma_discovery / issuer 8-K) can.
+        if filing.get('form') not in OWNERSHIP_FORMS:
+            label, proof, summary = classify_event(txt)
+            if label != "OTHER" and not selected:
+                c.event_type = label
+            if not selected:
+                c.event_proof = max(c.event_proof, proof)
+            if summary and not selected:
+                c.event_summary = summary
         for k, v in filing_risk_flags(txt).items():
             setattr(c, k, v)
         d, warnings = heuristic_extract_dilution(txt, common, event_context=True)
