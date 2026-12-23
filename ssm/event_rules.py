@@ -89,8 +89,17 @@ ENTITY_OBJECT = re.compile(
 # securities position change respectively.
 NON_ASSET_OBJECT = re.compile(
     r'\bsubscriptions?\b|\bunsecured debt\b|\bdebt securities\b|'
-    r'\bnon[- ]?controlling (?:interest|stake|equity)\b|'
-    r'\bminority (?:interest|stake)\b', re.I)
+    r'\bnon[- ]?controlling (?:membership )?(?:interest|stake|equity)\b|'
+    r'\bminority (?:membership )?(?:interest|stake)\b|'
+    r'\bmembership interests?\b', re.I)
+# An interest/stake IN an entity is a position in that entity, not the
+# entity itself: "non-controlling membership interest in an affiliated
+# LLC" must not borrow the trailing LLC suffix as company-acquisition
+# evidence. Only an object that is the entity ("acquisition of Seller
+# Corp") counts.
+STAKE_IN_ENTITY = re.compile(
+    r'\b(?:interest|stake|equity) in\b.{0,60}\b(?:corp|corporation|inc|'
+    r'llc|ltd|limited|company|holdings|group|partners|lp|llp)\b\.?$', re.I)
 
 
 def _asset_object_ok(transaction, obj):
@@ -98,6 +107,8 @@ def _asset_object_ok(transaction, obj):
     if not obj or SECURITIES_OBJECT.search(obj):
         return False
     if NON_ASSET_OBJECT.search(obj):
+        return False
+    if STAKE_IN_ENTITY.search(obj):
         return False
     # Explicit evidence only: the object itself must name assets, a
     # business/division/segment/operations being transferred, or a

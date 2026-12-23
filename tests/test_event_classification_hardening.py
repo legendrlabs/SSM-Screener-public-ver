@@ -186,6 +186,17 @@ def test_reporting_person_noncontrolling_stake_sale_is_not_asset_deal():
     assert label != "ASSET_SALE_ACQUISITION"
 
 
+def test_noncontrolling_membership_interest_in_llc_is_not_asset_deal():
+    # The object is a membership interest in an LLC, not the LLC itself:
+    # the trailing entity suffix must not turn a stake sale into a
+    # company acquisition/disposition.
+    text = ("The reporting person completed the sale of its "
+            "non-controlling membership interest in an affiliated LLC "
+            "to institutional investors.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+
+
 def test_completed_acquisition_of_named_company_still_recognized():
     # Acquiring a named company is an asset/business transaction even
     # without an asset word in the object phrase.
