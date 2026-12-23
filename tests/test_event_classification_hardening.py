@@ -326,25 +326,10 @@ def test_betr_signed_unchanged_alongside_boundary_cases():
 # Item 8.01 defines the Miami Beach hotel property purchase as "the
 # Acquisition" and later reports "the Property Owner completed the
 # Acquisition"; Item 1.01 is a separate credit agreement amendment.
-PLBY_8K = (
-    "Item 1.01 Entry into a Material Definitive Agreement. "
-    "On December 15, 2026, Playboy, Inc. (the \"Company\") entered into "
-    "Amendment No. 9 to its Amended and Restated Credit and Guaranty "
-    "Agreement, to, substantially concurrently with the closing of the "
-    "Acquisition and the formation of the Miami JV (each as defined in "
-    "Item 8.01 below), amend the terms of the credit agreement. "
-    "Item 8.01 Other Events. Completion of Miami Beach Property "
-    "Acquisition and Formation of Miami JV. Playboy MB JV LLC (the "
-    "\"Miami JV\"), then an indirect wholly-owned subsidiary of the "
-    "Company, entered into a Purchase and Sale Agreement on November 2, "
-    "2026 (the \"PSA\") to acquire property operated as a hotel in Miami "
-    "Beach, Florida (the \"Acquisition\"), commonly known as the "
-    "Freehand Miami (the \"Property\"), for a purchase price of $12.5 "
-    "million. On December 15, 2026, the Miami JV assigned to its "
-    "wholly-owned subsidiary, Playboy MB JV Property LLC (the "
-    "\"Property Owner\"), all of its right, title and interest as "
-    "purchaser under the PSA. On December 15, 2026, the Property Owner "
-    "completed the Acquisition.")
+# Verbatim excerpt of the SEC-displayed body, curly quotes included.
+PLBY_ITEM_101 = 'Item 1.01 Entry into a Material Definitive Agreement. Amendment No. 9 to the Company’s Amended and Restated Credit and Guaranty Agreement On December 15, 2026, Playboy, Inc. (the “Company”) entered into Amendment No. 9 to its Amended and Restated Credit and Guaranty Agreement and Amendment No. 2 to Pledge and Security Agreement (“Amendment No. 9”), by and among the Company, Playboy Enterprises, Inc. (the “Borrower”), the Company’s subsidiary guarantors party thereto, the lenders party thereto, and DBD Credit Funding LLC, as the administrative agent and the collateral agent, to, substantially concurrently with the closing of the Acquisition and the formation of the Miami JV (each as defined in Item 8.01 below), amend the terms of the Company’s Amended and Restated Credit and Guaranty Agreement, dated as of May 10, 2023 (as amended, amended and restated, supplemented, refinanced, replaced, extended, or otherwise modified from time to time prior to the date of Amendment No. 9, the “Existing Credit Agreement,” and as amended by Amendment No. 9, the “Amended Credit Agreement”), and the Company’s related Pledge and Security Agreement, dated as of May 25, 2021 (as amended, amended and restated, supplemented, refinanced, replaced, extended, or otherwise modified from time to time, including by Amendment No. 9, the “Security Agreement”), to, among other things: (i) permit the transactions contemplated by the agreements governing the Miami JV and its subsidiaries, including the PSA for the Property (each as defined in Item 8.01 below), (ii) permit investments in the Miami JV of up to $5,250,000 in the aggregate (inclusive of the $1,250,000 deposit paid on November 2, 2026), plus the net cash proceeds of the Company’s equity issuance consummated on December 11, 2026 (the “Equity Proceeds”) if invested in the Miami JV by December 30, 2026, (iii) exclude the earnings of the Miami JV from the definition of Consolidated Net Income as defined in the Amended Credit Agreement, except to the extent of cash distributions actually received by the Company, the Borrower, or a subsidiary guarantor, (iv) include the equity interests in, and rights under the limited liability company agreement of, the Miami JV held by the Company and its subsidiary guarantors in the collateral securing the Amended Credit Agreement, (v) prohibit the Company and its subsidiaries from guaranteeing or otherwise being liable for indebtedness of the Miami JV, (vi) make the $7.5 million minimum cash covenant applicable as of the end of each calendar quarter, rather than solely during a minimum cash balance testing period, and (vii) join certain Company subsidiaries formed for purposes of holding the Miami JV as guarantors under the Amended Credit Agreement and as grantors under the Security Agreement. Amendment No. 9 does not change the pricing or maturity of the Existing Credit Agreement, and the other terms of the Existing Credit Agreement remain substantially unchanged from the prior amendments of the Existing Credit Agreement. '
+PLBY_ITEM_801 = 'Item 8.01 Other Events. Completion of Miami Beach Property Acquisition and Formation of Miami JV As previously disclosed in the Company’s Quarterly Report on Form 10-Q for the quarterly period ended September 30, 2026, filed with the U.S. Securities and Exchange Commission (the “SEC”) on November 5, 2026, Playboy MB JV LLC (the “Miami JV”), then an indirect wholly-owned subsidiary of the Company, entered into a Purchase and Sale Agreement on November 2, 2026 (the “PSA”) to acquire property operated as a hotel in Miami Beach, Florida (the “Acquisition”), located at 2701, 2727 and 2731 Indian Creek Drive, 233 27th Street and 230 28th Street, Miami Beach, Florida 33140, commonly known as the Freehand Miami (the “Property”), for a purchase price of $12.5 million, subject to customary prorations and adjustments. On December 15, 2026, the Miami JV assigned to its wholly-owned subsidiary, Playboy MB JV Property LLC (the “Property Owner”), all of its right, title and interest as purchaser under the PSA, including its interest in the deposit paid thereunder, and the Property Owner assumed the purchaser’s obligations under the PSA. On December 15, 2026, the Property Owner completed the Acquisition. The Company contributed the $1.25 million deposit paid under the PSA and $3.55 million of the Equity Proceeds for the Acquisition purchase price, with the remainder from contributions of the other members of the Miami JV and the proceeds of a mortgage loan to the Property Owner and secured by the Property (the “Mortgage Loan”). The Mortgage Loan is non-recourse to the Company and its subsidiaries (other than the Miami JV and its subsidiaries), none of which has provided any guaranty or other credit support for it. Concurrently with the Acquisition, an indirect wholly-owned subsidiary of the Company entered into agreements with respect to the Miami JV with two experienced partners to develop and operate the Property, pursuant to which agreements the Company (through its subsidiaries) holds 75% of the Miami JV and the Company’s partners will manage the Miami JV and its operations, subject to certain rights of the Company. The Company has not yet completed its analysis of whether it is required to consolidate the Miami JV and expects to complete that analysis in early 2027, in connection with the preparation of its consolidated financial statements for the year ending December 31, 2026. Based on its preliminary assessment, the Company will account for its interest in the Miami JV in the Company’s financial results and statements using the equity method of accounting and will not consolidate the Miami JV, the Property or the Mortgage Loan. The Company, through one of its wholly-owned subsidiaries, also licensed certain Playboy intellectual property to the Miami JV for use at the Property in exchange for royalties to be paid to the Company, and which royalties will be included in the Company’s consolidated results and financial statements.'
+PLBY_8K = PLBY_ITEM_101 + PLBY_ITEM_801
 
 
 def test_plby_defined_property_acquisition_completed():
@@ -358,7 +343,7 @@ def test_plby_defined_property_acquisition_completed():
 
 
 def test_plby_item_801_alone_completed():
-    text = PLBY_8K[PLBY_8K.index("Item 8.01"):]
+    text = PLBY_ITEM_801
     label, proof, _ = classify_event(text)
     assert label == "ASSET_SALE_ACQUISITION"
     assert event_status(text, label, proof) == "COMPLETED"
@@ -370,6 +355,19 @@ def test_defined_securities_acquisition_is_not_asset_deal():
     text = ("Item 8.01 The investor entered into a purchase agreement "
             "to acquire shares of common stock of the Company (the "
             "\"Acquisition\"). On December 15, 2026, the investor "
+            "completed the Acquisition.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+
+
+def test_defined_securities_acquisition_with_sec_lead_in_excluded():
+    # Curly quotes and an SEC lead-in do not rescue a defined share
+    # purchase: the securities exclusion still applies to the object.
+    text = ("Item 8.01 As disclosed in a report filed with the U.S. "
+            "Securities and Exchange Commission (the “SEC”), the "
+            "investor entered into a purchase agreement to acquire "
+            "shares of common stock of a hotel business (the "
+            "“Acquisition”). On December 15, 2026, the investor "
             "completed the Acquisition.")
     label, proof, _ = classify_event(text)
     assert label != "ASSET_SALE_ACQUISITION"

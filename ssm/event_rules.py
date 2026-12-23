@@ -213,17 +213,32 @@ def asset_closing_evidence(t):
     # clause must name an asset/property object, so a defined share
     # purchase never qualifies, and a separate credit amendment in
     # the same filing is not the closing evidence.
-    for definition in re.finditer(r'\(the\s+"(?P<term>[^"]+)"\)', t, re.I):
+    # SEC-displayed bodies use curly quotes around defined terms
+    # ((the “Acquisition”)); straight quotes alone miss them.
+    for definition in re.finditer(r'\(the\s+["“](?P<term>[^"”]+)["”]\)',
+                                  t, re.I):
         prefix = t[max(t.rfind('.', 0, definition.start()),
                        t.rfind(';', 0, definition.start())) + 1:
                    definition.start()]
-        if not re.search(r'\b(?:acquire|acquisition|purchase|sale|'
-                         r'disposition)\b[^.;]{0,160}?\b(?:property|'
-                         r'real estate|hotel|assets?|business|division|'
-                         r'segment|facilit\w*|plants?|operations)\b',
-                         prefix, re.I):
+        asset_match = re.search(
+            r'\b(?:acquire|acquisition|purchase|sale|disposition)\b'
+            r'[^.;]{0,160}?\b(?:property|real estate|hotel|assets?|'
+            r'business|division|segment|facilit\w*|plants?|operations)\b',
+            prefix, re.I)
+        if not asset_match:
             continue
-        if SECURITIES_OBJECT.search(prefix):
+        # The securities exclusion applies to the transaction object
+        # only, never to the whole defining sentence: institution
+        # names in the lead-in ("filed with the U.S. Securities and
+        # Exchange Commission (the “SEC”) ... to acquire property
+        # ... (the “Acquisition”)") are not the thing being bought.
+        # A defined share purchase ("to acquire shares of common
+        # stock ... (the “Acquisition”)") still fails here because
+        # the object span itself names securities.
+        object_span = re.sub(
+            r'securities and exchange commission|securities act|'
+            r'exchange act', '', prefix[asset_match.start():], flags=re.I)
+        if SECURITIES_OBJECT.search(object_span):
             continue
         term = re.escape(definition.group('term').strip().lower())
         closing_term = re.compile(
