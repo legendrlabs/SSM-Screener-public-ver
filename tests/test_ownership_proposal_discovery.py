@@ -1,5 +1,5 @@
 """Third-party 13D subject identity, proposal safety, and pipeline regression."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 
@@ -81,8 +81,18 @@ def test_proposal_exhibit_retains_primary_subject_and_source():
     assert len(c.event_sources) == 2 and c.event_status == 'PRELIMINARY'
 
 
+class FreshSec(Sec):
+    # Live collectors only return filings inside the requested lookback
+    # (ssm/providers/sec.py), so a checkpoint replay never sees a filing older
+    # than the 10-day ledger. Keep the real accession but a run-relative date;
+    # the fixed 2026-11-17 date made this test fail from 2026-11-28 onward.
+    def recent_filings(self, days, forms):
+        assert 'SCHEDULE 13D/A' in forms
+        return [{**FILING, 'filed': date.today().isoformat()}]
+
+
 def test_pipeline_unlisted_filer_and_old_checkpoint_replay(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, 'SecClient', Sec)
+    monkeypatch.setattr(pipeline, 'SecClient', FreshSec)
     # An older routine issuer record must not hide a newer proposal.
     old = Candidate(ticker='LUCK', cik='1840572', event_type='MERGER_CASH',
                     latest_event_date='2026-11-16', event_review_complete=True,

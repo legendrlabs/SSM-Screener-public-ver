@@ -1,4 +1,4 @@
 {
-  "request_id": "2026-11-18-quality-coverage-lifecycle-capital",
-  "reason": "Full rescan after removing default M&A count caps, issuer-side completion reconciliation, capital-event deduplication and quality fail-closed checks"
+  "request_id": "2026-12-16-chatgpt-trigger-verification",
+  "reason": "User-authorized full scan to verify request-file push trigger"
 }
