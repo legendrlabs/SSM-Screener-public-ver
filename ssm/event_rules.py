@@ -74,7 +74,8 @@ _TRANSACTION_NOUN = r'(?:sale|acquisition|disposition|purchase)'
 # Object phrase after "of": stop at purpose/price/source adjuncts so words
 # there ("to finance its operations", "for cash") are not the object.
 _OBJECT = (r'(?P<object>[^,;.]{1,80}?)(?=\s+(?:pursuant|for|to|from|under|'
-           r'in connection|as contemplated)\b|[,;.]|$)')
+           r'in connection|as contemplated|was|were|has been|have been|'
+           r'occurred)\b|[,;.]|$)')
 
 
 def _asset_object_ok(transaction, obj):
@@ -112,18 +113,28 @@ def asset_closing_evidence(t):
                    r'their\s+)?(?P<txn>' + _TRANSACTION_NOUN + r')\s+of\s+' +
                    _OBJECT, re.I),
         # the sale|acquisition|disposition|purchase of X was completed
+        # (the object phrase ends before was/were/has been/have been)
         re.compile(r'\b(?P<txn>' + _TRANSACTION_NOUN + r')\s+of\s+' +
                    _OBJECT + r'\s+(?:was|were|has been|have been)\s+' +
                    _CLOSING_VERB + r'\b', re.I),
+        # the closing of the sale|acquisition|disposition|purchase of X
+        # occurred -- same asset-object test as every other pattern, so
+        # closing a warrant/share purchase is not an asset closing
+        re.compile(r'\bclosing\s+of\s+(?:the\s+|its\s+|their\s+)?'
+                   r'(?P<txn>' + _TRANSACTION_NOUN + r')\s+of\s+' +
+                   _OBJECT + r'\s+(?:occurred|was completed|'
+                   r'was consummated|has occurred)\b', re.I),
     ]
+    # Asset-named closings only. The Item 2.01 caption ("Completion of
+    # Acquisition or Disposition of Assets") is a form heading and is
+    # never closing evidence by itself; the body must report the closing.
     closing_of = re.compile(
-        r'\bclosing\b[^,;.]{0,80}?\b(?:asset (?:purchase|sale)|sale|'
-        r'acquisition|disposition|purchase)\b[^,;.]{0,60}?'
+        r'\bclosing\s+of\s+(?:the\s+)?asset (?:purchase|sale|acquisition|'
+        r'disposition)(?:\s+agreement)?\b[^,;.]{0,40}?'
         r'\b(?:occurred|completed|consummated|closed)\b|'
         r'\b(?:completed|consummated|closed)\b(?:\s+on)?\s+(?:the\s+)?'
-        r'asset (?:purchase|sale|acquisition|disposition)(?:\s+agreement)?\b|'
-        r'completion of (?:acquisition or disposition|disposition or '
-        r'acquisition) of assets\b', re.I)
+        r'asset (?:purchase|sale|acquisition|disposition)(?:\s+agreement)?\b',
+        re.I)
     for sentence in sentences(t):
         for clause in _clauses(sentence):
             if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'

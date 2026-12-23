@@ -128,3 +128,33 @@ def test_warrant_purchase_to_finance_operations_is_not_asset_deal():
             "finance its operations.")
     label, proof, _ = classify_event(text)
     assert label != "ASSET_SALE_ACQUISITION"
+
+
+def test_item_201_heading_alone_is_not_closing_evidence():
+    # The Item 2.01 caption is a form heading, not closing evidence; the
+    # body only reports a signed agreement awaiting approval.
+    text = ("Item 2.01 Completion of Acquisition or Disposition of Assets. "
+            "The Company signed an Asset Purchase Agreement to acquire the "
+            "manufacturing assets. The closing is subject to regulatory "
+            "approval and shareholder approval.")
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert proof < 3
+    assert event_status(text, label, proof) == "SIGNED"
+
+
+def test_passive_asset_sale_completion_is_completed():
+    text = "The sale of the manufacturing assets was completed."
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert proof >= 3
+    assert event_status(text, label, proof) == "COMPLETED"
+
+
+def test_closing_of_warrant_purchase_is_not_asset_deal():
+    # "closing of ... occurred" still needs an asset/business object;
+    # investor warrants are securities.
+    text = ("The closing of the purchase of investor warrants occurred "
+            "on December 1, 2026.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
