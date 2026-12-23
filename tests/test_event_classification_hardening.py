@@ -261,3 +261,28 @@ def test_completed_acquisition_of_named_company_still_recognized():
     label, proof, _ = classify_event(text)
     assert label == "ASSET_SALE_ACQUISITION"
     assert event_status(text, label, proof) == "COMPLETED"
+
+
+@pytest.mark.parametrize("text", [
+    # Closing stated alone: all issued shares of a wholly owned
+    # subsidiary is the whole business, not a securities position.
+    ("The Company completed the sale of all of the issued shares of "
+     "Birmingham Bank Limited, a wholly owned subsidiary of the Company."),
+    # Same closing preceded by the signing sentence (BETR structure):
+    # the completed sale must advance SIGNED to COMPLETED.
+    ("The Company entered into a definitive share purchase agreement to "
+     "sell all of the issued shares of Birmingham Bank Limited, a wholly "
+     "owned subsidiary of the Company. The Company completed the sale of "
+     "all of the issued shares of Birmingham Bank Limited, a wholly "
+     "owned subsidiary of the Company."),
+    # Passive and closing-occurred forms of the same whole-subsidiary sale.
+    ("The sale of all of the issued shares of the Company's wholly owned "
+     "subsidiary was completed."),
+    ("The closing of the sale of all issued shares of the wholly owned "
+     "subsidiary occurred."),
+])
+def test_completed_whole_subsidiary_sale_is_asset_completed(text):
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert proof == 3
+    assert event_status(text, label, proof) == "COMPLETED"
