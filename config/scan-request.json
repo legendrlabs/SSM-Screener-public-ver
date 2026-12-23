@@ -1,4 +1,4 @@
 {
-  "request_id": "2026-12-23-pr25-merge-quality-coverage-lifecycle-capital",
-  "reason": "Full rescan after PR #25 merge (0d1ba84): removing default M&A count caps, issuer-side completion reconciliation, capital-event deduplication and quality fail-closed checks"
+  "request_id": "2026-12-24-pr30-merge-event-classification-hardening",
+  "reason": "Full rescan after PR #30 merge (947ad26): Event Classification Hardening - ownership filings preserved as OWNERSHIP_CHANGE, asset transaction closing evidence required"
 }
