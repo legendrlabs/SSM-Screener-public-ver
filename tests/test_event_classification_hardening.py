@@ -286,3 +286,37 @@ def test_completed_whole_subsidiary_sale_is_asset_completed(text):
     assert label == "ASSET_SALE_ACQUISITION"
     assert proof == 3
     assert event_status(text, label, proof) == "COMPLETED"
+
+
+@pytest.mark.parametrize("text", [
+    # "100% of the issued shares" spelling, active and passive: the
+    # percent sign must not break whole-share recognition.
+    ("The Company completed the sale of 100% of the issued shares of "
+     "Birmingham Bank Limited, a wholly owned subsidiary of the Company."),
+    ("The sale of 100% of the issued shares of the Company's wholly "
+     "owned subsidiary was completed."),
+])
+def test_completed_100pct_subsidiary_sale_is_asset_completed(text):
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert proof == 3
+    assert event_status(text, label, proof) == "COMPLETED"
+
+
+@pytest.mark.parametrize("whole", ["all of the issued shares",
+                                   "100% of the issued shares"])
+def test_subsidiary_in_separate_clause_is_not_closing_evidence(whole):
+    # The investor bought the Company's shares; the subsidiary named in
+    # a separate clause (lease signing) does not modify the sold
+    # company and must not turn a share purchase into an asset closing.
+    text = (f"An investor completed the purchase of {whole} of the "
+            "Company, and the Company's subsidiary entered into a lease "
+            "agreement for office space.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
+
+
+def test_betr_signed_unchanged_alongside_boundary_cases():
+    label, proof, _ = classify_event(BETR_8K)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert event_status(BETR_8K, label, proof) == "SIGNED"

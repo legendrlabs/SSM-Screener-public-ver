@@ -170,24 +170,38 @@ def asset_closing_evidence(t):
     # Whole-subsidiary closings: the object is shares, but 100% / all
     # issued shares of a (wholly owned) subsidiary is the whole business,
     # so the blanket securities-object exclusion must not block it. The
-    # subsidiary evidence may sit in an appositive after a comma, so this
-    # is matched at sentence level with the subsidiary named in the same
-    # span as the closing verb and the whole-share object. A
-    # noncontrolling/minority stake never qualifies.
-    _whole = (r'(?:100%|all of the issued shares|all issued shares|'
+    # subsidiary must directly modify the company being sold: it is the
+    # object head ("shares of the wholly owned subsidiary") or an
+    # appositive after a comma ("Birmingham Bank Limited, a wholly
+    # owned subsidiary of the Company"). A subsidiary named as the
+    # subject of a separate clause ("..., and the Company's subsidiary
+    # entered into a lease") is not evidence for this transaction, so
+    # the span may not cross a clause conjunction and the subsidiary
+    # may not be followed by its own verb. A noncontrolling/minority
+    # stake never qualifies. Note "100%" ends in a non-word character,
+    # so no \b may follow it before a space.
+    _whole = (r'(?:100%\s+of\s+(?:the\s+)?(?:issued|outstanding)\s+shares|'
+              r'100%|all of the issued shares|all issued shares|'
               r'all of the outstanding shares|all outstanding shares|'
               r'all of the shares)')
+    _to_subsidiary = (r'(?:(?!\s*,\s+(?:and|but)\b|;|'
+                      r'\s+(?:while|whereas)\b)[^.;]){0,160}?'
+                      r'\bsubsidiar\w*\b'
+                      r'(?=\s+(?:of|to|for|in|pursuant)\b|\s*[,.;]|'
+                      r'\s+(?:was|were|has been|have been)\s+'
+                      + _CLOSING_VERB + r'\b|'
+                      r'\s+(?:occurred|has occurred)\b|$)')
     whole_subsidiary = [
         re.compile(r'\b' + _CLOSING_VERB + r'\b(?:\s+on)?\s+(?:the\s+|'
                    r'its\s+|their\s+)?' + _TRANSACTION_NOUN + r'\s+of\s+'
-                   + _whole + r'\b[^.;]{0,160}?\bsubsidiar\w*\b', re.I),
+                   + _whole + _to_subsidiary, re.I),
         re.compile(r'\b' + _TRANSACTION_NOUN + r'\s+of\s+' + _whole +
-                   r'\b[^.;]{0,160}?\bsubsidiar\w*\b[^.;]{0,40}?'
+                   _to_subsidiary + r'[^.;]{0,40}?'
                    r'\b(?:was|were|has been|have been)\s+' +
                    _CLOSING_VERB + r'\b', re.I),
         re.compile(r'\bclosing\s+of\s+(?:the\s+|its\s+|their\s+)?' +
                    _TRANSACTION_NOUN + r'\s+of\s+' + _whole +
-                   r'\b[^.;]{0,160}?\bsubsidiar\w*\b[^.;]{0,40}?'
+                   _to_subsidiary + r'[^.;]{0,40}?'
                    r'\b(?:occurred|was completed|was consummated|'
                    r'has occurred)\b', re.I),
     ]
