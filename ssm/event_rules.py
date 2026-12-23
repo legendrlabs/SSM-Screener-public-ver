@@ -205,6 +205,38 @@ def asset_closing_evidence(t):
                    r'\b(?:occurred|was completed|was consummated|'
                    r'has occurred)\b', re.I),
     ]
+    # Defined-term closings: a filing may define a property/asset
+    # acquisition in one item ("to acquire property operated as a
+    # hotel ... (the "Acquisition")") and report the closing later by
+    # the defined term alone ("the Property Owner completed the
+    # Acquisition"). Bind the term to its definition: the defining
+    # clause must name an asset/property object, so a defined share
+    # purchase never qualifies, and a separate credit amendment in
+    # the same filing is not the closing evidence.
+    for definition in re.finditer(r'\(the\s+"(?P<term>[^"]+)"\)', t, re.I):
+        prefix = t[max(t.rfind('.', 0, definition.start()),
+                       t.rfind(';', 0, definition.start())) + 1:
+                   definition.start()]
+        if not re.search(r'\b(?:acquire|acquisition|purchase|sale|'
+                         r'disposition)\b[^.;]{0,160}?\b(?:property|'
+                         r'real estate|hotel|assets?|business|division|'
+                         r'segment|facilit\w*|plants?|operations)\b',
+                         prefix, re.I):
+            continue
+        if SECURITIES_OBJECT.search(prefix):
+            continue
+        term = re.escape(definition.group('term').strip().lower())
+        closing_term = re.compile(
+            r'\b(?:completed|consummated|closed)\b(?:\s+on)?\s+the\s+'
+            + term + r'\b|\bclosing\s+of\s+the\s+' + term +
+            r'\b[^.;]{0,40}?\b(?:occurred|has occurred)\b', re.I)
+        for sentence in sentences(t):
+            if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
+                         r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
+                         r'\bupon\b', sentence, re.I):
+                continue
+            if closing_term.search(sentence):
+                return sentence
     for sentence in sentences(t):
         if not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
                          r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
@@ -389,6 +421,11 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         anchor='MERGER_UNVERIFIED'
     elif re.search(r'(?:consummated|completed|closed).{0,100}initial public offering', t):
         anchor = 'IPO_COMPLETED'
+    elif asset_closing_evidence(t):
+        # A completed asset/business transaction is the representative
+        # event even when the same filing also amends a credit
+        # agreement to permit it (separate event, Item 1.01 vs 8.01).
+        anchor = 'ASSET_SALE_ACQUISITION'
     elif re.search(r'(?:entered into|amends and restates|executed|amended).{0,300}(?:credit(?: and security)? agreement|loan agreement)', t):
         anchor = 'DEBT_RESTRUCTURING'
     elif re.search(r'exchange agreement', t) and re.search(r'senior notes|principal amount|debt', t):

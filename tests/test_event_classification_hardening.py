@@ -320,3 +320,56 @@ def test_betr_signed_unchanged_alongside_boundary_cases():
     label, proof, _ = classify_event(BETR_8K)
     assert label == "ASSET_SALE_ACQUISITION"
     assert event_status(BETR_8K, label, proof) == "SIGNED"
+
+
+# PLBY 8-K filed 2026-12-18, accession 0001628280-26-080488 (CIK 1803914).
+# Item 8.01 defines the Miami Beach hotel property purchase as "the
+# Acquisition" and later reports "the Property Owner completed the
+# Acquisition"; Item 1.01 is a separate credit agreement amendment.
+PLBY_8K = (
+    "Item 1.01 Entry into a Material Definitive Agreement. "
+    "On December 15, 2026, Playboy, Inc. (the \"Company\") entered into "
+    "Amendment No. 9 to its Amended and Restated Credit and Guaranty "
+    "Agreement, to, substantially concurrently with the closing of the "
+    "Acquisition and the formation of the Miami JV (each as defined in "
+    "Item 8.01 below), amend the terms of the credit agreement. "
+    "Item 8.01 Other Events. Completion of Miami Beach Property "
+    "Acquisition and Formation of Miami JV. Playboy MB JV LLC (the "
+    "\"Miami JV\"), then an indirect wholly-owned subsidiary of the "
+    "Company, entered into a Purchase and Sale Agreement on November 2, "
+    "2026 (the \"PSA\") to acquire property operated as a hotel in Miami "
+    "Beach, Florida (the \"Acquisition\"), commonly known as the "
+    "Freehand Miami (the \"Property\"), for a purchase price of $12.5 "
+    "million. On December 15, 2026, the Miami JV assigned to its "
+    "wholly-owned subsidiary, Playboy MB JV Property LLC (the "
+    "\"Property Owner\"), all of its right, title and interest as "
+    "purchaser under the PSA. On December 15, 2026, the Property Owner "
+    "completed the Acquisition.")
+
+
+def test_plby_defined_property_acquisition_completed():
+    # The defined term binds the closing sentence to the property
+    # acquisition defined in Item 8.01; the credit amendment in
+    # Item 1.01 is a separate event and must not take the label.
+    label, proof, _ = classify_event(PLBY_8K)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert proof == 3
+    assert event_status(PLBY_8K, label, proof) == "COMPLETED"
+
+
+def test_plby_item_801_alone_completed():
+    text = PLBY_8K[PLBY_8K.index("Item 8.01"):]
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert event_status(text, label, proof) == "COMPLETED"
+
+
+def test_defined_securities_acquisition_is_not_asset_deal():
+    # A defined term bound to a share purchase does not become an
+    # asset closing just because the closing sentence reuses the term.
+    text = ("Item 8.01 The investor entered into a purchase agreement "
+            "to acquire shares of common stock of the Company (the "
+            "\"Acquisition\"). On December 15, 2026, the investor "
+            "completed the Acquisition.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"
