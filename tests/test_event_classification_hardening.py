@@ -107,3 +107,24 @@ def test_share_purchase_completion_is_not_asset_completion():
     label, proof, _ = classify_event(text)
     assert label != "ASSET_SALE_ACQUISITION"
     assert event_status(text, label, proof) != "COMPLETED"
+
+
+def test_other_clause_share_purchase_closing_is_not_asset_closing():
+    # The closing verb binds to the investor's share purchase in the second
+    # clause, not to the signed Asset Purchase Agreement in the first.
+    text = ("The Company signed an Asset Purchase Agreement to acquire the "
+            "manufacturing assets, and the investor completed the purchase of "
+            "shares of common stock in open market transactions.")
+    label, proof, _ = classify_event(text)
+    assert label == "ASSET_SALE_ACQUISITION"
+    assert proof < 3
+    assert event_status(text, label, proof) == "SIGNED"
+
+
+def test_warrant_purchase_to_finance_operations_is_not_asset_deal():
+    # "operations" here is the use of proceeds, not the transaction object;
+    # the object of the completed purchase is investor warrants (securities).
+    text = ("The registrant completed the purchase of investor warrants to "
+            "finance its operations.")
+    label, proof, _ = classify_event(text)
+    assert label != "ASSET_SALE_ACQUISITION"

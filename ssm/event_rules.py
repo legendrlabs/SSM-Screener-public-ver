@@ -62,30 +62,81 @@ def asset_transaction_evidence(t):
     return evidence
 
 
-def asset_closing_evidence(t):
-    """Past-tense closing of an asset/business transaction itself.
+# The object of a closing verb decides what closed. Securities objects
+# (shares, warrants, notes...) never close an asset deal, and asset words
+# elsewhere in the sentence (a signed agreement in another clause, a use
+# of proceeds such as "to finance its operations") do not supply one.
+SECURITIES_OBJECT = re.compile(
+    r'\b(?:shares?|stock|warrants?|options?|notes?|securities|units?|bonds?|'
+    r'debentures?|beneficial ownership|convertible|preferred|common stock)\b', re.I)
+_CLOSING_VERB = r'(?:completed|consummated|closed|effected)'
+_TRANSACTION_NOUN = r'(?:sale|acquisition|disposition|purchase)'
+# Object phrase after "of": stop at purpose/price/source adjuncts so words
+# there ("to finance its operations", "for cash") are not the object.
+_OBJECT = (r'(?P<object>[^,;.]{1,80}?)(?=\s+(?:pursuant|for|to|from|under|'
+           r'in connection|as contemplated)\b|[,;.]|$)')
 
-    Share sales "effected" by reporting persons, a completed share purchase,
-    or completion of an unrelated filing never close an asset deal.
+
+def _asset_object_ok(transaction, obj):
+    obj = obj.strip()
+    if not obj or SECURITIES_OBJECT.search(obj):
+        return False
+    if ASSET_OBJECT.search(obj):
+        return True
+    # "completed the acquisition of Seller Corp" names the acquired
+    # business without an asset word; a bare purchase needs an asset
+    # object, and generic objects ("the transaction/offering") prove
+    # nothing about an asset deal.
+    if transaction == 'purchase':
+        return False
+    return not re.search(
+        r'\b(?:transaction|offering|financing|placement|investment|agreement|'
+        r'merger|repurchase|redemption)\b', obj, re.I)
+
+
+def _clauses(sentence):
+    return re.split(r';\s*|,\s+(?:and|but|while|whereas)\s+|'
+                    r'\s+(?:while|whereas)\s+', sentence)
+
+
+def asset_closing_evidence(t):
+    """Past-tense closing bound to an asset/business transaction object.
+
+    The closing verb must govern the asset transaction itself, in the
+    same clause: a share purchase completed in another clause, or asset
+    vocabulary elsewhere in the sentence, never closes an asset deal.
     """
-    closing = re.compile(
-        r'\b(?:completed|consummated|closed|effected)\b.{0,100}?(?:sale|acquisition|'
-        r'disposition|purchase)\b|(?:sale|acquisition|disposition|purchase)\b.{0,60}?'
-        r'\b(?:was |were |has been |have been )?(?:completed|consummated|closed|effected)\b|'
-        r'\bclosing\b.{0,60}?\b(?:occurred|completed)\b', re.I)
+    patterns = [
+        # completed/closed the sale|acquisition|disposition|purchase of X
+        re.compile(r'\b' + _CLOSING_VERB + r'\b(?:\s+on)?\s+(?:the\s+|its\s+|'
+                   r'their\s+)?(?P<txn>' + _TRANSACTION_NOUN + r')\s+of\s+' +
+                   _OBJECT, re.I),
+        # the sale|acquisition|disposition|purchase of X was completed
+        re.compile(r'\b(?P<txn>' + _TRANSACTION_NOUN + r')\s+of\s+' +
+                   _OBJECT + r'\s+(?:was|were|has been|have been)\s+' +
+                   _CLOSING_VERB + r'\b', re.I),
+    ]
+    closing_of = re.compile(
+        r'\bclosing\b[^,;.]{0,80}?\b(?:asset (?:purchase|sale)|sale|'
+        r'acquisition|disposition|purchase)\b[^,;.]{0,60}?'
+        r'\b(?:occurred|completed|consummated|closed)\b|'
+        r'\b(?:completed|consummated|closed)\b(?:\s+on)?\s+(?:the\s+)?'
+        r'asset (?:purchase|sale|acquisition|disposition)(?:\s+agreement)?\b|'
+        r'completion of (?:acquisition or disposition|disposition or '
+        r'acquisition) of assets\b', re.I)
     for sentence in sentences(t):
-        if not closing.search(sentence):
-            continue
-        if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|\bexpected\b|'
-                     r'\banticipat\w*\b|\bsubject to\b|\bupon\b', sentence, re.I):
-            continue
-        if ASSET_OBJECT.search(sentence) and ASSET_TRANSACTION.search(sentence):
-            return sentence
-        # "completed the sale of its oxygen rental business" is caught above;
-        # a bare completed sale/acquisition with an asset object nearby counts,
-        # but a securities-only sentence never does.
-        if ASSET_OBJECT.search(sentence) and not SECURITIES_CONTEXT.search(sentence):
-            return sentence
+        for clause in _clauses(sentence):
+            if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
+                         r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
+                         r'\bupon\b', clause, re.I):
+                continue
+            if closing_of.search(clause):
+                return sentence
+            for pattern in patterns:
+                for match in pattern.finditer(clause):
+                    if _asset_object_ok(match.group('txn').lower(),
+                                        match.group('object')):
+                        return sentence
     return None
 
 
