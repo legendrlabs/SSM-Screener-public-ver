@@ -3,8 +3,10 @@
 ## Canonical repository
 
 `legendrlabs/SSM-Screener-public-ver` is the canonical **development and distribution** repository.
-Since v1.1.6, the upstream repository **does not** run scheduled SEC/market scans, 
-publish a central `quality.json` or provide user SEC contact identities.
+Since v1.1.6, the upstream repository **does not** publish a central `quality.json`
+or provide user SEC contact identities. The maintainer-only operator workflow
+(`.github/workflows/sec-scan.yml`, see `docs/operator-scan.md`) runs scheduled scans
+for the repository operator only; its results are not a service for recipients.
 
 Every recipient runs the SSM bundle in their own environment and provides their own
 `SEC_USER_AGENT` (an identifiable name/organization and working email, not a login
