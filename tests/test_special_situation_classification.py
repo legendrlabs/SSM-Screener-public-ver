@@ -461,3 +461,36 @@ def test_ownership_offer_can_include_same_clause_conditions():
     )
     assert terms["proposed_price_per_share_usd"] == 1.25
     assert terms["cash_per_share_usd"] is None
+
+
+@pytest.mark.parametrize(("wording", "terms_key", "maximum"), [
+    ("The cash tender offer seeks up to $50 million of its common stock at $12.00 per share.",
+     "tender_max_cash_usd", 50_000_000),
+    ("The cash tender offer for 51% of the outstanding shares will pay $12.00 per share.",
+     "tender_pct_outstanding", 51.0),
+])
+def test_tender_dollar_and_percentage_caps_are_not_fixed_cash(wording, terms_key, maximum):
+    from ssm.ma_discovery import extract_terms
+    from ssm.ma_review import offer_spread_gate
+
+    terms = extract_terms(wording, "SC TO-T")
+    assert terms[terms_key] == maximum
+    assert "tender_max_shares" not in terms
+    assert terms["cash_per_share_status"] == "CONDITIONAL_TENDER"
+    assert terms["cash_per_share_usd"] is None
+    assert terms["tender_price_per_accepted_share_usd"] == 12.0
+    assert offer_spread_gate({**terms, "ma_role": "TARGET"}, 10, event_type="M_AND_A_DISCOVERY")[::2] == ("DATA_HOLD", None)
+
+
+@pytest.mark.parametrize("quantity", ["all", "100% of the"])
+def test_full_tender_with_minimum_tender_requirement_still_has_fixed_terms(quantity):
+    from ssm.ma_discovery import extract_terms
+
+    terms = extract_terms(
+        f"The cash tender offer for {quantity} outstanding shares is $12.00 per share. "
+        "The minimum tender condition requires 51% of the outstanding shares to be tendered.",
+        "SC TO-T",
+    )
+    assert terms["cash_per_share_status"] == "FIXED"
+    assert terms["cash_per_share_usd"] == 12.0
+    assert "tender_pct_outstanding" not in terms

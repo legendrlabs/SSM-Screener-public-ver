@@ -101,21 +101,41 @@ def variable_tender_terms(text: str) -> dict:
         result["formula_record_date"] = rec.group(1)
     return result
 
+_TENDER_CAP = r"(?:up to|at most|no more than|a maximum of)\s+(?:approximately\s+)?"
+_TENDER_MAGNITUDES = {"million": 10**6, "billion": 10**9, "": 1}
+
+
 def limited_tender_terms(text: str) -> dict:
     """Describe a tender whose stated price applies only to accepted shares."""
     clauses = sentences(re.sub(r"\s+", " ", text))
     tender_clauses = [clause for clause in clauses if re.search(
-        r"\b(?:tender(?:ed)?|offer to (?:acquire|purchase|buy))\b", clause, re.I)]
+        r"\b(?:tender(?:ed)?|offer to (?:acquire|purchase|buy|repurchase))\b", clause, re.I)]
     terms = {}
     for clause in tender_clauses:
         cap = re.search(
-            r"\b(?:up to|at most|no more than|a maximum of)\s+(?:approximately\s+)?"
+            r"\b" + _TENDER_CAP +
             r"([\d,]+(?:\.\d+)?)\s*(million|billion)?\s+"
             r"(?:shares of (?:common stock|ordinary shares)|(?:common |ordinary )?shares)\b",
             clause, re.I)
         if cap:
-            scale = {"million": 10**6, "billion": 10**9, "": 1}[(cap[2] or "").lower()]
+            scale = _TENDER_MAGNITUDES[(cap[2] or "").lower()]
             terms["tender_max_shares"] = int(float(cap[1].replace(",", "")) * scale)
+        cash_cap = re.search(
+            r"\b" + _TENDER_CAP +
+            r"\$\s*([\d,]+(?:\.\d+)?)\s*(million|billion)?\s+"
+            r"(?:in value |worth )?of\s+(?:its |the |our )?"
+            r"(?:(?:outstanding )?common stock|(?:outstanding )?(?:common |ordinary )?shares)\b",
+            clause, re.I)
+        if cash_cap:
+            scale = _TENDER_MAGNITUDES[(cash_cap[2] or "").lower()]
+            terms["tender_max_cash_usd"] = float(cash_cap[1].replace(",", "")) * scale
+        percent = re.search(
+            r"\b(?:tender offer for|to (?:acquire|purchase|buy|repurchase))\s+"
+            r"(?:" + _TENDER_CAP + r")?(\d+(?:\.\d+)?)\s*%\s+of\s+"
+            r"(?:the |its |our )?outstanding (?:common |ordinary )?(?:shares|stock)\b",
+            clause, re.I)
+        if percent and 0 < float(percent[1]) < 100:
+            terms["tender_pct_outstanding"] = float(percent[1])
         if re.search(r"\bpartial tender offer\b|\b(?:only |a )portion of (?:the )?outstanding shares\b",
                      clause, re.I):
             terms["tender_partial"] = True
@@ -147,6 +167,10 @@ def limited_tender_description(terms: dict) -> str:
         parts.append(f"${terms['tender_price_per_accepted_share_usd']:.2f} per accepted share")
     if "tender_max_shares" in terms:
         parts.append(f"up to {terms['tender_max_shares']:,} shares")
+    if "tender_max_cash_usd" in terms:
+        parts.append(f"up to ${terms['tender_max_cash_usd']:,.2f} in aggregate")
+    if "tender_pct_outstanding" in terms:
+        parts.append(f"{terms['tender_pct_outstanding']:g}% of outstanding shares")
     if terms.get("tender_proration"):
         parts.append("proration applies")
     if terms.get("tender_requires_merger_completion"):
