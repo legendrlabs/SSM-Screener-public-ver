@@ -7,7 +7,7 @@ from __future__ import annotations
 import html
 import re
 from .models import Candidate
-from .ma_review import variable_tender_terms
+from .ma_review import limited_tender_terms, variable_tender_terms
 
 OWNERSHIP_PROPOSAL_FORMS = frozenset({"SC 13D", "SC 13D/A", "SCHEDULE 13D", "SCHEDULE 13D/A"})
 
@@ -138,11 +138,11 @@ def extract_terms(text, form):
     # Variable aggregate tenders have NO assured per-share entitlement;
     # the final debt and outstanding/fully-diluted share count are unknown.
     variable = variable_tender_terms(t)
-    if variable:
-        terms.update(variable)
+    limited = limited_tender_terms(t) if is_tender and not variable else {}
+    terms.update(variable or limited)
     # Reject nominal/par-value clauses even if a nearby unrelated sentence says cash.
     # Price and cash entitlement must be in the same bounded clause.
-    for m in re.finditer(r"\$\s*(\d{1,5}(?:\.\d+)?)\s+per\s+(?:common\s+)?share\b", t, re.I) if not variable else []:
+    for m in re.finditer(r"\$\s*(\d{1,5}(?:\.\d+)?)\s+per\s+(?:common\s+)?share\b", t, re.I) if not (variable or limited) else []:
         clause_start = max(t.rfind(".", 0, m.start()), t.rfind(";", 0, m.start()), t.rfind(":", 0, m.start()))
         clause_end_candidates = [p for p in (t.find(".", m.end()), t.find(";", m.end())) if p >= 0]
         clause_end = min(clause_end_candidates) if clause_end_candidates else len(t)
@@ -155,6 +155,8 @@ def extract_terms(text, form):
             break
     if re.search(r"\b(?:stock|share)\s+(?:consideration|exchange ratio)\b", t, re.I):
         terms["consideration_type"] = "CASH_AND_STOCK_UNVERIFIED" if terms["cash_per_share_usd"] else "STOCK_UNVERIFIED"
+    if limited:
+        terms["consideration_type"] = "CONDITIONAL_TENDER"
     quarter = re.search(r"\b(?:expected|anticipated) to close (?:in|during) (?:the )?"
                         r"(first|second|third|fourth) quarter of (?:calendar |fiscal )?(?:year )?(20\d\d)", t, re.I)
     if quarter:

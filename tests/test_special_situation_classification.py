@@ -70,3 +70,82 @@ def test_routine_proxy_preserves_separate_issuer_agreement():
     assert selected["accession"] == "agreement"
     assert selected["event_status"] == "SIGNED"
     assert next(row for row in reviewed if row["accession"] == "proxy")["event_type"] not in MERGER_KINDS
+
+
+@pytest.mark.parametrize(("description", "conditions"), [
+    ("The planned cash tender offer is described below. The investors would offer to acquire up to approximately 29.4 million shares of common stock, par value $0.01 per share, at $0.85 per share in cash.",
+     {"tender_max_shares": 29_400_000}),
+    ("The cash tender offer at $0.85 per share will accept tendered shares on a pro rata basis.",
+     {"tender_proration": True}),
+    ("The cash tender offer at $0.85 per share is conditioned upon completion of the merger.",
+     {"tender_requires_merger_completion": True}),
+    ("The cash tender offer at $0.85 per share will purchase a portion of the outstanding shares.",
+     {}),
+])
+def test_tender_with_limited_entitlement_has_no_gross_spread(description, conditions):
+    from ssm.gates import evaluate_gates
+    from ssm.ma_discovery import extract_terms
+    from ssm.ma_review import offer_spread_gate
+    from ssm.models import Candidate
+    from ssm.report import _terms
+
+    terms = extract_terms(description, "SC TO-C")
+    terms["ma_role"] = "TARGET"
+    assert terms["cash_per_share_status"] != "FIXED"
+    assert terms["cash_per_share_usd"] is None
+    assert terms["tender_price_per_accepted_share_usd"] == 0.85
+    assert {k: terms[k] for k in conditions} == conditions
+    assert ("tender_max_shares" in terms) == ("tender_max_shares" in conditions)
+    assert offer_spread_gate(terms, 0.49, event_type="M_AND_A_DISCOVERY")[::2] == ("DATA_HOLD", None)
+    candidate = Candidate(ticker="TEST", name="Test Corp", cik="1", exchange="Nasdaq",
+                          security_type="COMMON_EQUITY", event_type="M_AND_A_DISCOVERY",
+                          event_terms=terms, price=0.49)
+    assert evaluate_gates(candidate, {})[0] == "DATA_HOLD"
+    assert "Cash at closing" not in _terms(candidate)
+
+
+def test_cash_tender_for_all_outstanding_shares_keeps_fixed_terms():
+    from ssm.ma_discovery import extract_terms
+
+    terms = extract_terms(
+        "The cash tender offer will purchase all outstanding shares at $0.85 per share.",
+        "SC TO-T",
+    )
+    assert terms["cash_per_share_status"] == "FIXED"
+    assert terms["cash_per_share_usd"] == 0.85
+    assert "tender_max_shares" not in terms
+
+
+def test_linked_partial_tender_cannot_keep_an_existing_target_pass(tmp_path, monkeypatch):
+    from ssm import pipeline
+    from ssm.models import Candidate
+
+    ticker = {"ticker": "TEST", "cik": "1", "name": "Test Holdings Inc", "exchange": "Nasdaq"}
+    filing = {"cik": "1", "form": "SC TO-C", "filed": "2026-12-29",
+              "accession": "example", "filename": "example.htm"}
+
+    class Sec:
+        last_discovery_mode = "atom"
+
+        def exchange_tickers(self):
+            return [ticker]
+
+        def recent_filings(self, days, forms):
+            return [filing]
+
+        def enrich_filing(self, cik, raw):
+            return raw
+
+    existing = Candidate(**ticker, event_type="MERGER_CASH", event_review_complete=True,
+                         event_terms={"gross_cash_spread_pct": 73.47}, gate_status="PASS")
+    linked = Candidate(**ticker, event_terms={"limited_tender_review_required": True})
+    monkeypatch.setattr(pipeline, "SecClient", Sec)
+    monkeypatch.setattr(pipeline, "resolve_security", lambda *args: {**ticker, "security_type": "COMMON_EQUITY"})
+    monkeypatch.setattr(pipeline, "market_snapshots", lambda *args: {})
+    monkeypatch.setattr(pipeline, "build_candidate", lambda *args: existing)
+    monkeypatch.setattr(pipeline, "discover", lambda *args: linked)
+    monkeypatch.setattr(pipeline, "_review_target_completion", lambda *args: False)
+    rows, _ = pipeline.scan(2, "config/default.json", str(tmp_path / "watch"), str(tmp_path / "overrides"))
+    assert rows == [existing]
+    assert existing.gate_status == existing.bucket == "DATA_HOLD"
+    assert "gross_cash_spread_pct" not in existing.event_terms

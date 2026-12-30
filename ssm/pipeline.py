@@ -14,8 +14,9 @@ from .events import review_material_events, event_terms, event_status
 from .securities import resolve_security
 from .recapitalization import reconcile_capital_context
 from .capital_evidence import completed_warrant_exercise_evidence
-from .ma_discovery import OWNERSHIP_PROPOSAL_FORMS, TENDER_FORMS, name_index, discover
-from .ma_review import issuer_role, variable_tender_terms, offer_spread_gate, completed_target_common_conversion
+from .ma_discovery import OWNERSHIP_PROPOSAL_FORMS, TENDER_FORMS, name_index, discover, plain_text
+from .ma_review import (issuer_role, variable_tender_terms, offer_spread_gate,
+                        completed_target_common_conversion, limited_tender_terms)
 from .financial_recapitalization import financial_capital_contexts
 
 OFFERING_FORMS = {"S-1", "S-3", "424B3", "424B5"}
@@ -204,6 +205,12 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
     # Ambiguous party direction never yields TARGET or a priced arbitrage.
     if selected:
         primary = selected.get("text") or ""
+        if c.latest_event_form in TENDER_FORMS:
+            limited = limited_tender_terms(plain_text(primary))
+            if limited:
+                c.event_terms.update(limited, cash_per_share_usd=None,
+                                     consideration_type="CONDITIONAL_TENDER")
+                c.event_terms.pop("gross_cash_spread_pct", None)
         if primary and (c.event_type.startswith("MERGER") or
                         c.event_type in {"ASSET_SALE_ACQUISITION", "MATERIAL_DEFINITIVE_AGREEMENT",
                                          "MERGER_CASH_CVR", "MERGER_UNVERIFIED"}):
@@ -712,6 +719,10 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
                     if url not in existing.event_sources:
                         existing.event_sources.append(url)
                 existing.event_terms.setdefault("third_party_discovery", linked.event_terms)
+                if linked.event_terms.get("limited_tender_review_required"):
+                    existing.event_terms.pop("gross_cash_spread_pct", None)
+                    existing.gate_status = existing.bucket = "DATA_HOLD"
+                    existing.data_warnings.append("Conditional tender; accepted share quantity requires review.")
                 continue
             # Reuse the issuer's own quote solely for a gross-spread screen.
             # This does not transfer FD or market capitalization from another firm.

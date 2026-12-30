@@ -6,6 +6,7 @@ and merger targets have different payoffs and must not share arbitrage gates.
 from __future__ import annotations
 import re
 from datetime import date
+from .transactions import sentences
 
 def issuer_role(text: str, issuer_name: str = "") -> tuple[str, str]:
     t = re.sub(r"\s+", " ", text)
@@ -71,6 +72,59 @@ def variable_tender_terms(text: str) -> dict:
         result["formula_record_date"] = rec.group(1)
     return result
 
+def limited_tender_terms(text: str) -> dict:
+    """Describe a tender whose stated price applies only to accepted shares."""
+    clauses = sentences(re.sub(r"\s+", " ", text))
+    tender_clauses = [clause for clause in clauses if re.search(
+        r"\b(?:tender(?:ed)?|offer to (?:acquire|purchase|buy))\b", clause, re.I)]
+    terms = {}
+    for clause in tender_clauses:
+        cap = re.search(
+            r"\b(?:up to|at most|no more than|a maximum of)\s+(?:approximately\s+)?"
+            r"([\d,]+(?:\.\d+)?)\s*(million|billion)?\s+"
+            r"(?:shares of (?:common stock|ordinary shares)|(?:common |ordinary )?shares)\b",
+            clause, re.I)
+        if cap:
+            scale = {"million": 10**6, "billion": 10**9, "": 1}[(cap[2] or "").lower()]
+            terms["tender_max_shares"] = int(float(cap[1].replace(",", "")) * scale)
+        if re.search(r"\bpartial tender offer\b|\b(?:only |a )portion of (?:the )?outstanding shares\b",
+                     clause, re.I):
+            terms["tender_partial"] = True
+        if re.search(r"\bpro[ -]rata\b|\bprorat(?:a|ion|ed|ing)\w*\b", clause, re.I):
+            terms["tender_proration"] = True
+        if re.search(
+                r"\b(?:following|after|upon|subject to|conditioned (?:on|upon))\b.{0,65}"
+                r"\b(?:completion|consummation|closing) of (?:the |a |such )?merger\b|"
+                r"\bpost[- ]merger (?:cash )?tender offer\b", clause, re.I):
+            terms["tender_requires_merger_completion"] = True
+    if not terms:
+        return {}
+    terms["limited_tender_review_required"] = True
+    terms["cash_per_share_status"] = "CONDITIONAL_TENDER"
+    for clause in tender_clauses:
+        for price in re.finditer(r"\$\s*(\d{1,5}(?:\.\d+)?)\s+per\s+(?:common\s+)?share\b",
+                                 clause, re.I):
+            prefix = clause[max(0, price.start() - 40):price.start()]
+            if re.search(r"\b(?:par|stated|nominal) value(?: of)?\s*$", prefix, re.I):
+                continue
+            terms["tender_price_per_accepted_share_usd"] = float(price[1])
+            return terms
+    return terms
+
+
+def limited_tender_description(terms: dict) -> str:
+    parts = ["Conditional tender; eligibility and accepted quantity require review"]
+    if "tender_price_per_accepted_share_usd" in terms:
+        parts.append(f"${terms['tender_price_per_accepted_share_usd']:.2f} per accepted share")
+    if "tender_max_shares" in terms:
+        parts.append(f"up to {terms['tender_max_shares']:,} shares")
+    if terms.get("tender_proration"):
+        parts.append("proration applies")
+    if terms.get("tender_requires_merger_completion"):
+        parts.append("dependent on merger completion")
+    return "; ".join(parts)
+
+
 def offer_spread_gate(terms: dict, price: float | None, *,
                       event_type: str = "", event_status: str = "",
                       price_as_of: str | None = None,
@@ -84,6 +138,8 @@ def offer_spread_gate(terms: dict, price: float | None, *,
         return ("DATA_HOLD", "Variable tender amount: debt, record-date shares, and FD unresolved.", None)
     if terms.get("nonbinding_proposal_review_required"):
         return ("DATA_HOLD", "Non-binding proposal price is not assured cash entitlement.", None)
+    if terms.get("limited_tender_review_required"):
+        return ("DATA_HOLD", limited_tender_description(terms), None)
     fixed = terms.get("cash_per_share_usd")
     if (not isinstance(fixed, (int, float)) or fixed <= 0
             or terms.get("cash_per_share_status") not in {"FIXED", "FIXED_CONFIRMED"}

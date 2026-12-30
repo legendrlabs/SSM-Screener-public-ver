@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import date
 from .models import Candidate
-from .ma_review import offer_spread_gate
+from .ma_review import limited_tender_description, offer_spread_gate
 
 def _age_days(iso_date, today=None):
     if not iso_date: return None
@@ -25,6 +25,8 @@ def evaluate_gates(c: Candidate, cfg):
         return "DATA_HOLD", ["Asset purchase financed by notes/preferred/equity: not a cash takeout of this issuer; capital and FD remain unresolved."]
     if c.event_terms.get("variable_offer_review_required"):
         return "DATA_HOLD", ["Aggregate tender formula requires final record-date liabilities, outstanding shares and FD, not an indicative fixed share price."]
+    if c.event_terms.get("limited_tender_review_required"):
+        return "DATA_HOLD", [limited_tender_description(c.event_terms)]
     spread_check = offer_spread_gate(
         c.event_terms, c.price, event_type=c.event_type,
         event_status=c.event_status, price_as_of=c.price_as_of,
