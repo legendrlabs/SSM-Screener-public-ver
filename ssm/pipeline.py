@@ -3,7 +3,7 @@ import csv, json, os, re
 from pathlib import Path
 from .models import Candidate, Dilution
 from .progress import progress
-from .event_rules import classify_event, MERGER_KINDS
+from .event_rules import classify_event, MERGER_KINDS, PROXY_FORMS
 from .dilution import heuristic_extract_dilution, apply_override
 from .gates import evaluate_gates
 from .scoring import score_candidate, bucket_candidate
@@ -21,7 +21,6 @@ from .financial_recapitalization import financial_capital_contexts
 OFFERING_FORMS = {"S-1", "S-3", "424B3", "424B5"}
 OWNERSHIP_FORMS = OWNERSHIP_PROPOSAL_FORMS | {"SC 13G", "SC 13G/A",
                                               "SCHEDULE 13G", "SCHEDULE 13G/A"}
-PROXY_FORMS = {"DEF 14A", "PRE 14A"}
 
 def load_json(path):
     with open(path, encoding="utf-8") as f:
@@ -125,7 +124,7 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
             try:
                 body = sec.submission_text(filing['filename'])
                 if filing.get('form') not in OWNERSHIP_FORMS:
-                    c.event_type, c.event_proof, c.event_summary = classify_event(body)
+                    c.event_type, c.event_proof, c.event_summary = classify_event(body, form=filing.get("form"))
                     c.event_status = event_status(body, c.event_type, c.event_proof)
                     c.event_terms = event_terms(body, c.event_type)
                 c.event_sources = ['https://www.sec.gov/Archives/' + filing['filename']]
@@ -245,7 +244,7 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
         # Ownership bodies never reclassify the issuer event; only
         # independent transaction evidence (ma_discovery / issuer 8-K) can.
         if filing.get('form') not in OWNERSHIP_FORMS:
-            label, proof, summary = classify_event(txt)
+            label, proof, summary = classify_event(txt, form=filing.get("form"))
             if label != "OTHER" and not selected:
                 c.event_type = label
             if not selected:

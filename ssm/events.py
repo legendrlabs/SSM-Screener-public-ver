@@ -314,7 +314,7 @@ def _read_event_filing(sec, cik, filing):
                 'terms': terms, 'sources': sources, 'term_sources': term_sources,
                 'text': primary, 'combined_text': text, 'narrative': narrative,
                 'lifecycle_narrative': lifecycle}
-    label, proof, summary = classify_event(lifecycle, cleaned=True)
+    label, proof, summary = classify_event(lifecycle, cleaned=True, form=filing.get('form'))
     terms=event_terms(narrative,label,cleaned=True)
     label=normalized_kind(label,terms,narrative)
     lifecycle='\n'.join(lifecycle_narratives)

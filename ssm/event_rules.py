@@ -397,8 +397,26 @@ def merger_consideration(t):
         return 'STOCK'
     return 'UNVERIFIED'
 
-def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
+PROXY_FORMS = frozenset({"DEF 14A", "PRE 14A"})
+
+_PROXY_MERGER_VOTE = re.compile(
+    r"\b(?:to (?:consider and )?(?:vote (?:on|upon)|approve|adopt)|"
+    r"vote (?:on|upon|for)|proposal to (?:approve|adopt))\s+"
+    r"(?:and (?:approve|adopt)\s+)?(?:the |our |proposed )*"
+    r"(?:agreement and plan of merger|merger(?: agreement| proposal)?|"
+    r"business combination(?: agreement| proposal)?)\b"
+)
+
+
+def classify_event(text: str, *, cleaned=False, form=None) -> Tuple[str, int, str]:
     t = (text if cleaned else operative_text(text)).lower()
+    signed_proxy_merger = form in PROXY_FORMS and signed_merger_agreement(t)
+    proxy_merger_vote = form in PROXY_FORMS and any(
+        _PROXY_MERGER_VOTE.search(clause)
+        and not re.search(r"\b(?:not|never|no meeting|hypothetical)\b", clause)
+        for clause in sentences(t)
+    )
+    allow_merger = form not in PROXY_FORMS or signed_proxy_merger or proxy_merger_vote
     terminal = bool(re.search(r'(?:separate existence.{0,60}ceased|ceased to exist as a separate entity)', t)
                     and re.search(r'converted into.{0,140}(?:cash|\$)|no longer.{0,50}(?:listed|traded)', t))
     anchor = None
@@ -468,7 +486,20 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
     # of shares or beneficial ownership is a securities transaction.
     if 'ASSET_SALE_ACQUISITION' in scores and not asset_transaction_evidence(t):
         del scores['ASSET_SALE_ACQUISITION']
+    if not allow_merger:
+        # An issuer's historical private placements, redemptions and other
+        # keyword hits do not turn a routine proxy into a current catalyst.
+        scores.clear()
+        if anchor in MERGER_KINDS | {'MERGER_TERMINATED', 'TERMINAL_MERGER'}:
+            anchor = None
+            terminal = False
+        if not scores and not anchor:
+            return 'OTHER', 0, ''
+    if not anchor and proxy_merger_vote:
+        anchor = 'MERGER_UNVERIFIED'
     label = anchor or (max(scores, key=scores.get) if scores else "OTHER")
+    if proxy_merger_vote and not signed_proxy_merger and label in MERGER_KINDS:
+        return label, 1, label.replace("_", " ").title()
     proof = 0
     nonbinding = bool(re.search(r"\bnon[- ]binding\b|\bletter of intent\b|\bpreliminary\b|\bexplor(?:e|ing)\b|\bconsidering\b", t))
     if nonbinding:
