@@ -485,22 +485,24 @@ def _review_target_completion(sec, linked, cfg, existing=None):
         if filing is None:
             return False
         selected, reviewed, warnings = review_material_events(sec, linked.cik, filing, cfg)
-        if not selected or selected["event_status"] not in {"COMPLETED", "TERMINAL"}:
+        if not selected:
             return False
         if selected["event_type"] not in MERGER_KINDS | {"TERMINAL_MERGER"}:
             return False
         latest = max(linked.latest_event_date or "", getattr(existing, "latest_event_date", "") or "")
         if (selected.get("filed") or "") < latest:
             return False
-        narrative = selected.get("narrative") or selected.get("text") or ""
-        if not completed_target_common_conversion(narrative):
+        narrative = selected.get("combined_text") or selected.get("narrative") or selected.get("text") or ""
+        if not completed_target_common_conversion(narrative, linked.name):
             return False
         linked.event_terms.update(selected["terms"])
         linked.event_terms.update(ma_role="TARGET", target_common_conversion_verified=True,
                                  target_lifecycle_source_accession=selected.get("accession"))
         linked.event_terms.pop("nonbinding_proposal_review_required", None)
+        linked.event_terms.pop("target_completion_review_required", None)
+        linked.event_terms["deal_status"] = "TERMINAL" if selected["event_status"] == "TERMINAL" else "COMPLETED"
         linked.event_type = selected["event_type"]
-        linked.event_status = selected["event_status"]
+        linked.event_status = linked.event_terms["deal_status"]
         linked.latest_event_date = selected.get("filed")
         linked.latest_event_form = selected.get("form")
         linked.latest_event_accession = selected.get("accession")
@@ -786,6 +788,13 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
                     existing.event_terms.pop("gross_cash_spread_pct", None)
                     existing.gate_status = existing.bucket = "DATA_HOLD"
                     existing.data_warnings.append("Conditional tender; accepted share quantity requires review.")
+                if linked.event_terms.get("target_completion_review_required"):
+                    existing.event_status = linked.event_status
+                    existing.event_terms["target_completion_review_required"] = True
+                    existing.event_terms.pop("gross_cash_spread_pct", None)
+                    existing.gate_status = existing.bucket = "DATA_HOLD"
+                    existing.data_warnings.append(
+                        "Completion reported; issuer common-share conversion requires reconciliation.")
                 continue
             # Reuse the issuer's own quote solely for a gross-spread screen.
             # This does not transfer FD or market capitalization from another firm.

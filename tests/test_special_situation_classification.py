@@ -245,3 +245,67 @@ def test_preexisting_delta_checkpoint_recovers_proposal_and_preserves_issuer_eve
     rows, cfg = pipeline.scan(*args)
     assert not cfg["_active_ownership_proposals"]
     assert not any(c.event_terms.get("active_ownership_proposals") for c in rows)
+
+
+@pytest.mark.parametrize("phrase", [
+    "completed its previously announced acquisition of Sample Holdings Inc.",
+    "completed the merger with Sample Holdings Inc.",
+])
+def test_acquirer_completion_is_reported_pending_target_reconciliation(phrase):
+    from ssm.ma_discovery import discover, name_index
+
+    target = {"ticker": "TEST", "name": "Sample Holdings Inc", "cik": "1", "exchange": "Nasdaq"}
+    filing = {"cik": "2", "form": "8-K", "filed": "2026-12-28",
+              "accession": "example", "filename": "example.htm"}
+    linked = discover(None, filing, name_index({"TEST": target}), text=(
+        f"On December 28, 2026, Buyer Corp {phrase} "
+        "The transaction was pursuant to the Agreement and Plan of Merger."
+    ))
+    assert linked.ticker == "TEST"
+    assert linked.event_status == "COMPLETION_REPORTED"
+    assert linked.gate_status == "DATA_HOLD"
+
+
+@pytest.mark.parametrize("statement", [
+    "On December 28, Buyer Corp completed the acquisition of Independent Holdings Inc.",
+    "On March 1, 2021, Buyer Corp completed the acquisition of Sample Holdings Inc.",
+    "Buyer Corp expected to have completed the merger with Sample Holdings Inc. by December.",
+    "Buyer Corp would have completed the merger with Sample Holdings Inc. if approved.",
+])
+def test_completion_language_is_bound_to_current_target(statement):
+    from ssm.ma_discovery import extract_terms
+
+    text = ("Buyer Corp entered into a merger agreement to acquire Sample Holdings Inc. "
+            + statement)
+    terms = extract_terms(text, "8-K", target_name="Sample Holdings Inc", filed="2026-12-28")
+    assert terms["deal_status"] == "SIGNED"
+
+
+def test_issuer_common_conversion_reconciles_buyer_completion_but_awards_do_not(monkeypatch):
+    from ssm import pipeline
+    from ssm.models import Candidate
+
+    closing = ("Sample Holdings Inc., a state corporation (“Sample”), filed this report. "
+               "At the effective time, each share of Sample common stock outstanding "
+               "converted into the right to receive cash and, if applicable, fractional cash.")
+    awards = ("Sample Holdings Inc., a state corporation (“Sample”), filed this report. "
+              "Each option to purchase a share of Sample common stock was canceled "
+              "and converted into the right to receive cash.")
+    monkeypatch.setattr(pipeline, "_watch_filing", lambda *args: {"form": "8-K"})
+    selected = {"event_type": "MERGER_CASH_STOCK", "event_status": "SIGNED",
+                "filed": "2026-12-28", "form": "8-K", "accession": "issuer", "terms": {}}
+    monkeypatch.setattr(pipeline, "review_material_events", lambda *args:
+                        ({**selected, "combined_text": awards}, [], []))
+    candidate = Candidate(ticker="TEST", cik="1", name="Sample Holdings Inc",
+                          latest_event_date="2026-12-28", event_type="M_AND_A_DISCOVERY",
+                          event_status="COMPLETION_REPORTED",
+                          event_terms={"target_completion_review_required": True})
+    assert not pipeline._review_target_completion(None, candidate, {})
+    assert candidate.gate_status == "DATA_HOLD"
+    monkeypatch.setattr(pipeline, "review_material_events", lambda *args:
+                        ({**selected, "combined_text": closing}, [], []))
+    assert pipeline._review_target_completion(None, candidate, {})
+    assert candidate.event_terms["target_common_conversion_verified"] is True
+    assert "target_completion_review_required" not in candidate.event_terms
+    assert candidate.event_status == "COMPLETED"
+    assert candidate.gate_status == "EXCLUDED"

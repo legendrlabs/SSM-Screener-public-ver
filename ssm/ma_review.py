@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from .transactions import sentences
+from .financial_review import visible_filing_text
 
 def issuer_role(text: str, issuer_name: str = "") -> tuple[str, str]:
     t = re.sub(r"\s+", " ", text)
@@ -29,15 +30,43 @@ def issuer_role(text: str, issuer_name: str = "") -> tuple[str, str]:
         return "TARGET", "merger sub being merged into issuer"
     return "UNVERIFIED", "issuer/target direction not explicit"
 
-def completed_target_common_conversion(text):
+def completed_target_common_conversion(text, issuer_name=""):
     """Actual issuer common-share conversion, never options/notes or a plan."""
-    t = re.sub(r"\s+", " ", text)
-    issuer_common = re.search(r"(?:common (?:stock|shares) of (?:the )?(?:Company|issuer)|"
-                              r"(?:Company|issuer)[’']s common (?:stock|shares))", t, re.I)
-    converted = re.search(r"\b(?:each |the )?(?:Shares?|common stock)\b[^.!?]{0,700}?"
-                          r"\b(?:was|were) (?:automatically )?converted (?:solely )?into "
-                          r"(?:the )?right to receive\b", t, re.I)
-    return bool(issuer_common and converted)
+    t = visible_filing_text(text)
+    names = [r"(?:the )?(?:Company|issuer)"]
+    if issuer_name:
+        legal = re.sub(r",?\s+(?:Inc\.?|Corp\.?|Corporation|Ltd\.?|Limited|LLC)$",
+                       "", issuer_name, flags=re.I)
+        names.append(re.escape(legal))
+        defined = re.finditer(
+            re.escape(legal) + r'[^.;()]{0,100}(?:\.?,[^.;()]{0,100})?\s*\([“"]([^”"]{2,50})[”"]',
+            t, re.I)
+        names.extend(re.escape(m[1]) for m in defined)
+    issuer = "(?:" + "|".join(names) + ")"
+    original = r"(?:common (?:stock|shares) of " + issuer + r"|" + issuer + r"[’']s common (?:stock|shares))"
+    converted = r"\b(?:was |were )?(?:automatically )?(?:cancell?ed\s*,?\s*and )?converted into (?:the )?right to receive\b"
+    common_entitlement = (
+        r"\beach (?:outstanding )?share of " + issuer + r" common (?:stock|shares)\b"
+        r"|" + original
+    )
+    for clause in sentences(t):
+        match = re.search(common_entitlement + r".{0,700}?" + converted, clause, re.I)
+        if not match or re.search(
+                r"\b(?:will|would|could|may|if|unless|subject to|expected|proposed|not)\b",
+                clause[:match.end()], re.I):
+            continue
+        if re.search(r"\b(?:option|warrant|restricted stock award|preferred)\b", clause[:match.start()], re.I):
+            continue
+        return True
+    # Legacy issuer forms define the common class in a preceding sentence.
+    if not re.search(original, t, re.I):
+        return False
+    return any(re.search(r"\b(?:each |the )?(?:Shares?|common stock)\b[^.!?]{0,700}?"
+                         r"\b(?:was|were) (?:automatically )?converted (?:solely )?into "
+                         r"(?:the )?right to receive\b", clause, re.I)
+               and not re.search(r"\b(?:will|would|could|may|if|not|option|warrant|preferred|award)\b",
+                                 clause, re.I)
+               for clause in sentences(t))
 
 
 def variable_tender_terms(text: str) -> dict:
@@ -134,6 +163,8 @@ def offer_spread_gate(terms: dict, price: float | None, *,
         return None
     if event_status in {"TERMINAL", "COMPLETED", "CANCELLED", "TERMINATED"}:
         return ("EXCLUDED", "Transaction already completed/cancelled; no arbitrage entry.", None)
+    if terms.get("target_completion_review_required"):
+        return ("DATA_HOLD", "Completion reported; issuer common-share conversion requires reconciliation.", None)
     if terms.get("variable_offer_review_required"):
         return ("DATA_HOLD", "Variable tender amount: debt, record-date shares, and FD unresolved.", None)
     if terms.get("nonbinding_proposal_review_required"):
