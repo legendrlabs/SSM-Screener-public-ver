@@ -365,3 +365,42 @@ def test_corporate_share_buybacks_and_debt_redemption_do_not_trigger_spac_review
     apply_spac_redemption_review(candidate, [event], "", load_json("config/default.json"))
     assert candidate.event_terms == {}
     assert candidate.basic_market_cap() == 10_000_000
+
+
+@pytest.mark.parametrize("month", ["April", "May", "June"])
+def test_proxy_agreement_date_month_preserves_signed_lifecycle(month):
+    selected, _, _ = review_proxy(
+        f"On {month} 13, 2026, the Company entered into a merger agreement."
+    )
+    assert (selected["event_proof"], selected["event_status"]) == (2, "SIGNED")
+
+
+def test_modal_may_does_not_confirm_merger_agreement():
+    selected, _, _ = review_proxy(
+        "The Company may enter into a merger agreement if the parties agree."
+    )
+    assert selected["event_status"] != "SIGNED"
+
+
+@pytest.mark.parametrize(("prefix", "verb", "expected"), [
+    ("On May 13, 2026, Buyer Corp", "completed", "COMPLETED"),
+    ("On May 13, 2026, Buyer Corp may have", "completed", "ANNOUNCED"),
+])
+def test_may_date_and_modal_are_distinct_for_buyer_completion(prefix, verb, expected):
+    from ssm.ma_discovery import extract_terms
+
+    text = f"{prefix} {verb} the merger with Sample Holdings Inc. under the merger agreement."
+    assert extract_terms(text, "8-K", target_name="Sample Holdings Inc",
+                         filed="2026-05-13")["deal_status"] == expected
+
+
+@pytest.mark.parametrize(("qualifier", "converted"), [
+    ("", True), ("may be ", False),
+])
+def test_may_date_and_modal_are_distinct_for_common_conversion(qualifier, converted):
+    from ssm.ma_review import completed_target_common_conversion
+
+    assert completed_target_common_conversion(
+        f"On May 13, 2026, each share of Sample Holdings common stock {qualifier}"
+        "converted into the right to receive cash.", "Sample Holdings Inc",
+    ) is converted

@@ -6,6 +6,8 @@ import json
 import re
 
 DATE = r'[A-Z][a-z]+\s+\d{1,2},\s*20\d{2}'
+# The verb does not include the month in dates such as "May 13, 2026".
+MODAL_MAY = r'\bmay\b(?!\s+(?:\d{1,2}(?:st|nd|rd|th)?|20\d{2})\b)'
 AGREEMENT = r'agreement and plan of (?:merger|reorganization)|(?:merger|business combination|asset purchase|stock purchase|purchase) agreement'
 LEGAL = r'\b[A-Z][A-Za-z0-9&-]*(?:\s+[A-Z][A-Za-z0-9&.-]*){0,7},?\s+(?:Inc\.|Corporation|Corp\.|Limited|Ltd\.|LLC|L\.P\.)'
 GENERIC_NAMES = {'company','the company','parent','merger sub','purchaser','seller','target','surviving corporation'}
@@ -106,7 +108,7 @@ def closing_evidence(text,deal_family='MERGER'):
         # expectation/condition governing the matched action stays disqualifying.
         scope=re.split(r'\s+(?:and|but)\s+(?=(?:will\b|expects?\s+to\b|plans?\s+to\b))',clause,maxsplit=1,flags=re.I)[0]
         if hit.start()>=len(scope):continue
-        if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b(?!\s+\d{1,2},)|\bexpect\w*\b|\banticipat\w*\b|\bsubject to\b|\bupon\b|\bfollowing (?:the )?closing\b|\bscheduled\b|\bplanned (?:for|to)\b|\bto be (?:closed|completed|consummated)\b',scope,re.I):continue
+        if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|' + MODAL_MAY + r'|\bexpect\w*\b|\banticipat\w*\b|\bsubject to\b|\bupon\b|\bfollowing (?:the )?closing\b|\bscheduled\b|\bplanned (?:for|to)\b|\bto be (?:closed|completed|consummated)\b',scope,re.I):continue
         when=None
         after=re.search(r'\bon\s+('+DATE+r')',scope[hit.end():],re.I)
         before=list(re.finditer(r'\bOn\s+('+DATE+r')',scope[:hit.start()],re.I))
@@ -141,7 +143,7 @@ def consideration_amendment_fields(text):
         action=r'\b(?:amended|amendment|revised|changed|increased|decreased)\b'
         component=r'(?:merger consideration|cash consideration|stock exchange ratio|exchange ratio|stock consideration|consideration|CVR terms|contingent value rights)'
         if not re.search(action+r'.{0,70}'+component+r'|'+component+r'.{0,70}'+action,clause,re.I):continue
-        if re.search(r'\bif\b|\bunless\b|\bwould\b|\bcould\b|\bmay\b|\bshall\b|\bwill be\b|\bin the event\b|\bsubject to\b',clause,re.I):continue
+        if re.search(r'\bif\b|\bunless\b|\bwould\b|\bcould\b|' + MODAL_MAY + r'|\bshall\b|\bwill be\b|\bin the event\b|\bsubject to\b',clause,re.I):continue
         if (re.search(r'\bmerger consideration\b.{0,80}\b(?:remains?|remained|is|was)\s+unchanged\b',clause,re.I)
                 or re.search(r'\b(?:did|does|will)\s+not\s+(?:modify|change|amend)\b.{0,80}\bmerger consideration\b',clause,re.I)):
             continue

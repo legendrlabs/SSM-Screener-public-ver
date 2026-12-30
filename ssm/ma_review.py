@@ -6,7 +6,7 @@ and merger targets have different payoffs and must not share arbitrage gates.
 from __future__ import annotations
 import re
 from datetime import date
-from .transactions import sentences
+from .transactions import MODAL_MAY, sentences
 from .financial_review import visible_filing_text
 
 def issuer_role(text: str, issuer_name: str = "") -> tuple[str, str]:
@@ -46,13 +46,13 @@ def completed_target_common_conversion(text, issuer_name=""):
     original = r"(?:common (?:stock|shares) of " + issuer + r"|" + issuer + r"[’']s common (?:stock|shares))"
     converted = r"\b(?:was |were )?(?:automatically )?(?:cancell?ed\s*,?\s*and )?converted into (?:the )?right to receive\b"
     common_entitlement = (
-        r"\beach (?:outstanding )?share of " + issuer + r" common (?:stock|shares)\b"
-        r"|" + original
+        r"(?:\beach (?:outstanding )?share of " + issuer + r" common (?:stock|shares)\b"
+        r"|" + original + r")"
     )
     for clause in sentences(t):
         match = re.search(common_entitlement + r".{0,700}?" + converted, clause, re.I)
         if not match or re.search(
-                r"\b(?:will|would|could|may|if|unless|subject to|expected|proposed|not)\b",
+                r"\b(?:will|would|could|if|unless|subject to|expected|proposed|not)\b|" + MODAL_MAY,
                 clause[:match.end()], re.I):
             continue
         if re.search(r"\b(?:option|warrant|restricted stock award|preferred)\b", clause[:match.start()], re.I):
@@ -64,7 +64,7 @@ def completed_target_common_conversion(text, issuer_name=""):
     return any(re.search(r"\b(?:each |the )?(?:Shares?|common stock)\b[^.!?]{0,700}?"
                          r"\b(?:was|were) (?:automatically )?converted (?:solely )?into "
                          r"(?:the )?right to receive\b", clause, re.I)
-               and not re.search(r"\b(?:will|would|could|may|if|not|option|warrant|preferred|award)\b",
+               and not re.search(r"\b(?:will|would|could|if|not|option|warrant|preferred|award)\b|" + MODAL_MAY,
                                  clause, re.I)
                for clause in sentences(t))
 

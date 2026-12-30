@@ -8,7 +8,7 @@ import html
 import re
 from datetime import date
 from .models import Candidate
-from .transactions import DATE, iso_date, sentences
+from .transactions import DATE, MODAL_MAY, iso_date, sentences
 from .ma_review import limited_tender_terms, variable_tender_terms
 
 OWNERSHIP_PROPOSAL_FORMS = frozenset({"SC 13D", "SC 13D/A", "SCHEDULE 13D", "SCHEDULE 13D/A"})
@@ -21,8 +21,8 @@ _ACTIVE_CLOSING = (
     r"(?:acquisition of|merger (?:with|of))\s+"
 )
 _NON_ACTUAL_CLOSING = re.compile(
-    r"\b(?:if|unless|would|could|will|may|not|expect\w*|anticipat\w*|"
-    r"subject to|upon|scheduled|planned)\b", re.I)
+    r"\b(?:if|unless|would|could|will|not|expect\w*|anticipat\w*|"
+    r"subject to|upon|scheduled|planned)\b|" + MODAL_MAY, re.I)
 LEGAL = re.compile(r"\b(?:corporation|corp\.?|inc\.?|incorporated|holdings|ltd\.?|limited|company|co\.?)$", re.I)
 
 
@@ -262,7 +262,7 @@ def discover(sec, filing, index, *, text=None):
                     r"\b(?:the|its|their) (?:acquisition )?proposal (?:has expired|expired|was withdrawn|"
                     r"has been withdrawn|was terminated|has been terminated)\b",
                     clause, re.I) and not re.search(
-                        r"\b(?:if|may|could|would|will|unless|not|whether)\b", clause, re.I):
+                        r"\b(?:if|could|would|will|unless|not|whether)\b|" + MODAL_MAY, clause, re.I):
                 proposal_closed = True
                 break
     extra_sources = []
