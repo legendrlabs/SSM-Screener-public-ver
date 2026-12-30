@@ -404,3 +404,23 @@ def test_may_date_and_modal_are_distinct_for_common_conversion(qualifier, conver
         f"On May 13, 2026, each share of Sample Holdings common stock {qualifier}"
         "converted into the right to receive cash.", "Sample Holdings Inc",
     ) is converted
+
+
+@pytest.mark.parametrize("wording", [
+    "You will retain the right to vote upon the proposed business combination "
+    "when it is submitted to the shareholders.",
+    "Shareholders will have the right to vote on the proposed business combination at a future meeting.",
+    "If a business combination is submitted to shareholders, you may vote on the proposed business combination.",
+])
+def test_extension_proxy_future_business_combination_vote_is_not_an_agenda(wording):
+    selected, _, _ = review_proxy("Proposal 1 concerns the extension of the SPAC deadline. " + wording)
+    assert selected["event_type"] not in MERGER_KINDS
+    assert selected["event_proof"] == 0
+
+
+def test_present_proxy_vote_is_a_merger_agenda_even_in_future_tense():
+    selected, _, _ = review_proxy(
+        "At this special meeting, shareholders will be asked to vote upon the proposed business combination."
+    )
+    assert selected["event_type"] in MERGER_KINDS
+    assert selected["event_proof"] == 1

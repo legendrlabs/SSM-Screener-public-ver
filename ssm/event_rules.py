@@ -408,12 +408,20 @@ _PROXY_MERGER_VOTE = re.compile(
 )
 
 
+_PROXY_FUTURE_VOTE = re.compile(
+    r"\b(?:right|eligible|entitled) to (?:consider and )?(?:vote|approve)\b|"
+    r"\b(?:if|once|when)\b.{0,65}\b(?:submitted|presented|brought)\b|"
+    r"\bat (?:a|an) (?:future|subsequent|later) (?:special )?(?:general )?meeting\b"
+)
+
+
 def classify_event(text: str, *, cleaned=False, form=None) -> Tuple[str, int, str]:
     t = (text if cleaned else operative_text(text)).lower()
     signed_proxy_merger = form in PROXY_FORMS and signed_merger_agreement(t)
     proxy_merger_vote = form in PROXY_FORMS and any(
         _PROXY_MERGER_VOTE.search(clause)
         and not re.search(r"\b(?:not|never|no meeting|hypothetical)\b", clause)
+        and not _PROXY_FUTURE_VOTE.search(clause)
         for clause in sentences(t)
     )
     allow_merger = form not in PROXY_FORMS or signed_proxy_merger or proxy_merger_vote
