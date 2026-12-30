@@ -96,6 +96,9 @@ def main():
         if a.incremental_state:
             candidates, cfg = scan(a.days, a.config, a.watchlist, a.overrides,
                                    incremental_state_path=a.incremental_state)
+        elif proposal_state := os.environ.get("SSM_OWNERSHIP_PROPOSAL_STATE"):
+            candidates, cfg = scan(a.days, a.config, a.watchlist, a.overrides,
+                                   ownership_proposal_state_path=proposal_state)
         else:
             candidates, cfg = scan(a.days, a.config, a.watchlist, a.overrides)
     else:

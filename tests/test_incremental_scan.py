@@ -254,3 +254,119 @@ def test_incremental_rejects_missing_or_unverified_full_anchor_before_sec_access
 
 def test_daily_morning_schedule_selects_full_without_checkpoint():
     assert plan("auto", "37 22 * * *", repo=None, token=None)["mode"] == "full"
+
+
+def test_proposals_survive_delta_full_delta_without_reusing_full_entries(tmp_path, monkeypatch):
+    from datetime import date
+
+    today = date.today()
+    now = datetime.now(timezone.utc)
+    old_filing = {"cik": "10", "form": "SCHEDULE 13D/A", "accession": "older-offer",
+                  "filename": "old.xml", "filed": (today - timedelta(days=6)).isoformat()}
+    looked_back = []
+    source = "https://www.sec.gov/Archives/edgar/example.xml"
+
+    class FakeSec:
+        last_discovery_mode = "offline"
+
+        def recent_filings(self, days, forms):
+            looked_back.append(days)
+            return [old_filing] if days == 7 else []
+
+        def enrich_filing(self, cik, raw):
+            return raw
+
+    def record(ticker, cik, days, closed=False):
+        return {"ticker": ticker, "cik": cik, "filed": (today - timedelta(days=days)).isoformat(),
+                "accession": "verified-" + ticker, "sources": [source], "closed": closed,
+                "proposed_price_per_share_usd": 1.5, "gate_status": "DATA_HOLD"}
+
+    monkeypatch.setattr(pipeline, "SecClient", FakeSec)
+    monkeypatch.setattr(pipeline, "_ticker_map", lambda sec: ({}, {}))
+    monkeypatch.setattr(pipeline, "discover", lambda *args: Candidate(
+        ticker="CLOSED", cik="10", latest_event_date=old_filing["filed"],
+        latest_event_accession=old_filing["accession"], event_sources=[source],
+        event_terms={"nonbinding_proposal_review_required": True,
+                     "proposal_reporting_person": "bidder"}))
+    snapshot = {"schema_version": 1, "ownership_discovery_version": 1, "run_id": "0",
+                "entries": {pipeline._filing_key(old_filing): today.isoformat(), "unrelated": today.isoformat()},
+                "last_full_completed_at_utc": now.isoformat(), "last_full_lookback_days": 7,
+                "ownership_proposals": {
+                    "11|bidder": record("ACTIVE", "11", 9),
+                    "10|bidder": record("CLOSED", "10", 5, closed=True),
+                    "12|bidder": record("EXPIRED", "12", 61),
+                }}
+    checkpoint = tmp_path / "seen.json"
+    checkpoint.write_text(json.dumps(snapshot))
+    args = ("config/default.json", str(tmp_path / "watch.csv"), str(tmp_path / "overrides.json"))
+    for run_id, days, path_arg in (("1", 2, "incremental_state_path"),
+                                   ("2", 7, "ownership_proposal_state_path"),
+                                   ("3", 2, "incremental_state_path")):
+        monkeypatch.setenv("GITHUB_RUN_ID", run_id)
+        rows, cfg = pipeline.scan(days, *args, **{path_arg: str(checkpoint)})
+        assert [p["ticker"] for p in cfg["_active_ownership_proposals"]] == ["ACTIVE"]
+        assert cfg["_seen_filings"]["ownership_proposals"]["10|bidder"]["closed"]
+        assert not any(c.ticker == "CLOSED" for c in rows)
+        assert "12|bidder" not in cfg["_seen_filings"]["ownership_proposals"]
+        if run_id == "2":
+            assert cfg["_scan_scope"] == "FULL"
+            assert cfg["_new_filing_count"] == 1
+            assert set(cfg["_seen_filings"]["entries"]) == {pipeline._filing_key(old_filing)}
+        out = tmp_path / run_id
+        write_outputs(rows, cfg, out)
+        verify(out, run_id=run_id, commit="demo", trigger="schedule", days=days)
+        checkpoint = out / "seen_filings.json"
+    assert looked_back == [2, 7, 2]
+
+
+@pytest.mark.parametrize("has_checkpoint", [True, False])
+def test_scheduled_full_planner_uses_current_artifact_permission(tmp_path, monkeypatch, has_checkpoint):
+    now = datetime.now(timezone.utc)
+    seen = {"schema_version": 1, "run_id": "8", "entries": {"old": "2026-12-20"},
+            "ownership_proposals": {"subject|bidder": {"ticker": "DEMO"}}}
+    calls = []
+
+    def find(repo, token, current):
+        calls.append(repo)
+        if not has_checkpoint:
+            raise ValueError("No verified artifact")
+        return "8", {"completed_at_utc": now.isoformat()}, seen
+
+    env_file = tmp_path / "github-env"
+    env_file.touch()
+    monkeypatch.setenv("GH_TOKEN", "test-only")
+    monkeypatch.setenv("GITHUB_ENV", str(env_file))
+    monkeypatch.setattr(checkpoint_module, "find_checkpoint", find)
+    monkeypatch.setattr(sys, "argv", ["scan_checkpoint.py", "--requested", "auto", "--schedule",
+                                    "37 22 * * *", "--repo", "o/r", "--out", str(tmp_path)])
+    checkpoint_module.main()
+    assert calls == ["o/r"]
+    result = json.loads((tmp_path / "scan_plan.json").read_text())
+    assert (result["mode"], result["days"]) == ("full", 7)
+    assert not (tmp_path / "prior_seen_filings.json").exists()
+    if has_checkpoint:
+        key, path = env_file.read_text().strip().split("=", 1)
+        assert key == "SSM_OWNERSHIP_PROPOSAL_STATE"
+        assert json.loads(Path(path).read_text()) == {"ownership_proposals": seen["ownership_proposals"]}
+    else:
+        assert not env_file.read_text()
+
+
+def test_full_reports_when_proposal_checkpoint_is_unreadable(tmp_path, monkeypatch):
+    class FakeSec:
+        last_discovery_mode = "offline"
+
+        def recent_filings(self, days, forms):
+            return []
+
+    broken = tmp_path / "broken.json"
+    broken.write_text('{"ownership_proposals":')
+    monkeypatch.setattr(pipeline, "SecClient", FakeSec)
+    monkeypatch.setattr(pipeline, "_ticker_map", lambda sec: ({}, {}))
+    rows, cfg = pipeline.scan(7, "config/default.json", str(tmp_path / "watch.csv"),
+                              str(tmp_path / "overrides.json"), ownership_proposal_state_path=broken)
+    out = tmp_path / "report"
+    write_outputs(rows, cfg, out)
+    assert cfg["_scan_scope"] == "FULL"
+    assert "Ownership proposal history was not inherited" in (out / "latest.md").read_text()
+    assert json.loads((out / "quality.json").read_text())["ownership_proposal_history_status"] == "UNAVAILABLE"

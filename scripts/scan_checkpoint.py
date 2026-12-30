@@ -153,25 +153,38 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     mode = choose_mode(args.requested, args.schedule)
-    if mode == "full":
-        result = plan(mode, args.schedule, now=now)
-    else:
-        try:
-            if not os.environ.get("GH_TOKEN"):
-                raise ValueError("Checkpoint API configuration unavailable")
-            # Select once: avoid downloading the same ZIP twice or racing a new run.
-            checkpoint = find_checkpoint(args.repo, os.environ["GH_TOKEN"], now)
-            result = plan(mode, args.schedule, now=now, checkpoint=checkpoint)
-            if result["mode"] == "incremental":
-                _, _, seen = checkpoint
-                (args.out / "prior_seen_filings.json").write_text(
-                    json.dumps(seen), encoding="utf-8")
-        except (ValueError, OSError, KeyError, TypeError, UnicodeError,
-                urllib.error.URLError, zipfile.BadZipFile) as exc:
-            result = {"mode": "full", "days": 7, "reason": "checkpoint_unavailable_or_stale",
-                      "source_run_id": None, "fallback_type": type(exc).__name__}
-            if isinstance(exc, urllib.error.HTTPError):
-                result["fallback_http_status"] = exc.code
+    checkpoint = None
+    checkpoint_error = None
+    try:
+        if not os.environ.get("GH_TOKEN"):
+            raise ValueError("Checkpoint API configuration unavailable")
+        # Both modes use the same verified artifact and the existing read token.
+        checkpoint = find_checkpoint(args.repo, os.environ["GH_TOKEN"], now)
+    except (ValueError, OSError, KeyError, TypeError, UnicodeError, zipfile.BadZipFile) as exc:
+        checkpoint_error = exc
+
+    result = plan(mode, args.schedule, now=now, checkpoint=checkpoint)
+    if checkpoint_error and mode != "full":
+        result["fallback_type"] = type(checkpoint_error).__name__
+        if isinstance(checkpoint_error, urllib.error.HTTPError):
+            result["fallback_http_status"] = checkpoint_error.code
+
+    if checkpoint is not None:
+        _, _, seen = checkpoint
+        if result["mode"] == "incremental":
+            (args.out / "prior_seen_filings.json").write_text(json.dumps(seen), encoding="utf-8")
+        elif isinstance(seen.get("ownership_proposals"), dict):
+            path = (args.out / "prior_ownership_proposals.json").resolve()
+            # Send only the proposal ledger to the FULL step. It will build
+            # a new accession ledger using its unchanged lookback.
+            try:
+                path.write_text(json.dumps({"ownership_proposals": seen["ownership_proposals"]}),
+                                encoding="utf-8")
+                if env_file := os.environ.get("GITHUB_ENV"):
+                    with open(env_file, "a", encoding="utf-8") as env:
+                        env.write(f"SSM_OWNERSHIP_PROPOSAL_STATE={path}\n")
+            except OSError:
+                print("Ownership proposal history unavailable for this FULL scan.")
     (args.out / "scan_plan.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result))
 

@@ -522,15 +522,19 @@ def _review_target_completion(sec, linked, cfg, existing=None):
         return False
 
 
+def _ownership_proposal_key(linked):
+    reporter = linked.event_terms.get("proposal_reporting_person") or linked.event_terms.get("filing_cik")
+    return f"{linked.cik}|{reporter}" if reporter else None
+
+
 def _record_ownership_proposal(proposals, linked):
     terms = linked.event_terms
     closed = terms.get("ownership_proposal_closed", False)
     if not (closed or terms.get("nonbinding_proposal_review_required")):
         return
-    reporter = terms.get("proposal_reporting_person") or terms.get("filing_cik")
-    if not (reporter and linked.latest_event_date and linked.latest_event_accession):
+    key = _ownership_proposal_key(linked)
+    if not (key and linked.latest_event_date and linked.latest_event_accession):
         return
-    key = f"{linked.cik}|{reporter}"
     record = {
         "ticker": linked.ticker, "cik": linked.cik, "filed": linked.latest_event_date,
         "accession": linked.latest_event_accession, "sources": linked.event_sources.copy(),
@@ -553,11 +557,12 @@ def _issuer_ownership_filings(sec, cik, cutoff):
 
 
 def scan(days=7, config_path="config/default.json", watchlist_path="config/watchlist.csv",
-         overrides_path="config/overrides.json", incremental_state_path=None):
+         overrides_path="config/overrides.json", incremental_state_path=None, *,
+         ownership_proposal_state_path=None):
     progress("scan.start", days=days, incremental=incremental_state_path is not None)
     cfg = load_json(config_path)
     previous_entries = {}
-    previous_proposals = {}
+    previous_proposals = None
     previous_run_id = None
     ownership_discovery_version = 0
     if incremental_state_path is not None:
@@ -565,7 +570,7 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         if previous.get("schema_version") != 1 or not isinstance(previous.get("entries"), dict):
             raise ValueError("Incompatible incremental checkpoint; run full scan")
         previous_entries = previous["entries"]
-        previous_proposals = previous.get("ownership_proposals") or {}
+        previous_proposals = previous.get("ownership_proposals")
         ownership_discovery_version = previous.get("ownership_discovery_version", 0)
         previous_run_id = previous.get("run_id")
         if not previous_run_id:
@@ -577,6 +582,16 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         if (not isinstance(prior_full_at, str) or not prior_full_at.strip()
                 or type(prior_full_days) is not int or prior_full_days < 7):
             raise ValueError("Incremental checkpoint missing a seven-day full baseline")
+    elif ownership_proposal_state_path is not None:
+        try:
+            prior = load_json(ownership_proposal_state_path)
+            if isinstance(prior, dict):
+                previous_proposals = prior.get("ownership_proposals")
+        except (OSError, ValueError):
+            pass
+    if incremental_state_path is None:
+        cfg["_ownership_proposal_history_status"] = (
+            "INHERITED" if isinstance(previous_proposals, dict) else "UNAVAILABLE")
     overrides = load_json(overrides_path) if Path(overrides_path).exists() else {}
     sec = SecClient()
     progress("tickers.start")
@@ -765,6 +780,10 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
     # to a different listed subject company.
     by_candidate = {c.ticker: c for c in out}
     for ticker, linked in ma_linked.items():
+        if linked.event_terms.get("nonbinding_proposal_review_required"):
+            latest_proposal = proposals.get(_ownership_proposal_key(linked), {})
+            if latest_proposal.get("closed"):
+                continue
         existing = by_candidate.get(ticker)
         if _review_target_completion(sec, linked, cfg, existing):
             if existing is not None:

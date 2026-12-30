@@ -156,6 +156,8 @@ def write_outputs(candidates,cfg,out_dir):
     q["ma_unresolved_filings"] = cfg.get("_ma_unresolved_filings", [])
     q["ma_discovery_partial"] = cfg.get("_ma_discovery_partial", False)
     q["scan_scope"] = scope
+    if "_ownership_proposal_history_status" in cfg:
+        q["ownership_proposal_history_status"] = cfg["_ownership_proposal_history_status"]
     q["incremental_source_run_id"] = cfg.get("_incremental_source_run_id")
     q["discovered_filing_count"] = cfg.get("_discovered_filing_count")
     q["new_filing_count"] = cfg.get("_new_filing_count")
@@ -226,6 +228,9 @@ def write_outputs(candidates,cfg,out_dir):
                 + "; minimum tender: " + t.get("minimum_tender", "UNVERIFIED") + ".",
                 "  Sources: " + ", ".join(f"[SEC {i+1}]({url})" for i, url in enumerate(c.event_sources)),
             ]
+    if cfg.get("_ownership_proposal_history_status") == "UNAVAILABLE":
+        md += ["", "**Ownership proposal history was not inherited.** "
+                   "Still-open proposals outside this FULL scan's filing window may be missing.", ""]
     if cfg.get("_active_ownership_proposals"):
         md += ["", "## NON-BINDING OWNERSHIP PROPOSALS — DATA_HOLD", ""]
         for proposal in cfg["_active_ownership_proposals"]:
