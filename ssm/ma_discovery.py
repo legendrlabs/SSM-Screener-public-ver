@@ -148,6 +148,40 @@ def _target_completion_reported(text, target_name, filed):
     return False
 
 
+_OWNERSHIP_BID = re.compile(
+    r"\b(?:proposal|propos(?:e|es|ed|ing)|offer(?:ed|s|ing)?)"
+    r"(?:\s*\([^)]{1,100}\)|,\s*subject to [^,.!?]{1,100},)?"
+    r"\s+to\s+(acquire|purchase|buy|take)\s+", re.I)
+_PROPOSAL_PRICE = re.compile(
+    r"\b(?:price of|offer of|for|at)\s+\$\s*(\d{1,5}(?:\.\d+)?)"
+    r"\s+per\s+(?:common\s+)?share\b", re.I)
+
+
+def _ownership_bid_clause(text, target_name):
+    for clause in sentences(text):
+        for bid in _OWNERSHIP_BID.finditer(clause):
+            prefix = clause[:bid.start()]
+            if re.search(
+                    r"\b(?:not|no|might|could|would|if|unless|whether|considering|"
+                    r"withdrew|withdrawn|terminated)\b|" + MODAL_MAY, prefix, re.I):
+                continue
+            target = clause[bid.end():]
+            if re.match(r"(?:additional|further|some)\b", target, re.I) or re.search(
+                    r"\bopen[- ]market\b", target, re.I):
+                continue
+            if bid[1].lower() == "take" and re.match(r".{1,100}\bprivate\b", target, re.I):
+                return clause
+            if re.match(r"(?:100\s*%|all|the (?:entire|remaining))\s+"
+                        r"(?:of\s+)?(?:the\s+)?[^.;]{0,75}\b(?:shares|stock|equity)\b",
+                        target, re.I):
+                return clause
+            if target_name and normalized(target).startswith(normalized(target_name) + " ") and (
+                    _PROPOSAL_PRICE.search(clause) or re.search(
+                        r"\b(?:non[ -]?binding|going[ -]private)\b", prefix, re.I)):
+                return clause
+    return None
+
+
 def extract_terms(text, form, *, target_name="", filed=None):
     """Conservative transaction facts: unknown is never represented as absent."""
     t = re.sub(r"\s+", " ", text)
@@ -155,11 +189,11 @@ def extract_terms(text, form, *, target_name="", filed=None):
     active_close = form in {"8-K", "8-K/A"} and _target_completion_reported(t, target_name, filed)
     is_merger = "merger agreement" in lower or "agreement and plan of merger" in lower or active_close
     is_tender = "tender offer" in lower or "schedule to" in lower
-    is_proposal = form in OWNERSHIP_PROPOSAL_FORMS and bool(re.search(
-        r"\b(?:non[ -]?binding (?:proposal|offer)|going[ -]private (?:proposal|transaction)|"
-        r"(?:proposal|propos(?:e|es|ed|ing)|offer to).{0,100}(?:acquire|purchase).{0,100}(?:shares|stock)|"
-        r"non[ -]?binding letter.{0,300}(?:take.{0,40}private|acquire.{0,100}shares))\b", t, re.I))
-    if not (is_merger or is_tender or is_proposal):
+    is_ownership = form in OWNERSHIP_PROPOSAL_FORMS
+    proposal_clause = _ownership_bid_clause(t, target_name) if is_ownership else None
+    if is_ownership and not proposal_clause:
+        return None
+    if not (is_merger or is_tender or proposal_clause):
         return None
     terms = {"consideration_type": "UNVERIFIED", "cash_per_share_usd": None,
              "financing_condition": "UNVERIFIED", "regulatory_approval": "UNVERIFIED",
@@ -224,11 +258,11 @@ def extract_terms(text, form, *, target_name="", filed=None):
     terms["deal_status"] = ("UNVERIFIED" if cancelled and active_tender else
                             "TERMINATED" if cancelled else "COMPLETED" if closed
                             else "SIGNED" if signed else "ANNOUNCED")
-    if is_proposal:
+    if proposal_clause:
         # A proposal price is never an enforceable common-share entitlement.
         terms["deal_status"] = "PRELIMINARY"
         terms["nonbinding_proposal_review_required"] = True
-        price = re.search(r"(?:price of|offer of|for)\s+\$\s*(\d{1,5}(?:\.\d+)?)\s+per\s+(?:common\s+)?share\b", t, re.I)
+        price = _PROPOSAL_PRICE.search(proposal_clause)
         if price:
             terms["proposed_price_per_share_usd"] = float(price.group(1))
         terms["cash_per_share_usd"] = None

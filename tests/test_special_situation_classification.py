@@ -424,3 +424,40 @@ def test_present_proxy_vote_is_a_merger_agenda_even_in_future_tense():
     )
     assert selected["event_type"] in MERGER_KINDS
     assert selected["event_proof"] == 1
+
+
+@pytest.mark.parametrize("wording", [
+    "The reporting person may propose to purchase additional shares of common stock in the open market.",
+    "The reporting person proposes to nominate two directors and may acquire additional shares of Common Stock.",
+    "The reporting persons do not have any plans or proposals. They may acquire additional shares of Common Stock.",
+    "The reporting person may propose to acquire all outstanding shares if the board is receptive.",
+    "The filing does not constitute a non-binding proposal to acquire all outstanding common stock.",
+])
+def test_ownership_boilerplate_does_not_create_an_acquisition_proposal(wording):
+    from ssm.ma_discovery import extract_terms
+
+    assert extract_terms(wording, "SCHEDULE 13D/A") is None
+
+
+def test_ownership_bid_uses_its_own_price_and_ignores_unrelated_older_offers():
+    from ssm.ma_discovery import extract_terms
+
+    terms = extract_terms(
+        "The reporting person withdrew a prior offer of $4.00 per share. "
+        "The reporting person sent a proposal to acquire all outstanding common stock at a price of $1.50 per share.",
+        "SCHEDULE 13D/A",
+    )
+    assert terms["proposed_price_per_share_usd"] == 1.50
+    assert terms["cash_per_share_usd"] is None
+
+
+def test_ownership_offer_can_include_same_clause_conditions():
+    from ssm.ma_discovery import extract_terms
+
+    terms = extract_terms(
+        "The investor made a proposal, subject to the terms described in its letter, to acquire "
+        "all of the outstanding shares it does not already own for $1.25 per share in cash.",
+        "SCHEDULE 13D/A",
+    )
+    assert terms["proposed_price_per_share_usd"] == 1.25
+    assert terms["cash_per_share_usd"] is None
