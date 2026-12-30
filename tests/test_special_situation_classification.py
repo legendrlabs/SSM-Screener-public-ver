@@ -309,3 +309,59 @@ def test_issuer_common_conversion_reconciles_buyer_completion_but_awards_do_not(
     assert "target_completion_review_required" not in candidate.event_terms
     assert candidate.event_status == "COMPLETED"
     assert candidate.gate_status == "EXCLUDED"
+@pytest.mark.parametrize(("wording", "stale"), [
+    ("As a result, on October 13, 2026, holders redeemed 3,344,937 public shares.", True),
+    ("Ownership may not reflect redemptions made in connection with the extraordinary general meeting "
+     "held on October 13, 2026.", True),
+    ("Holders may redeem public shares at the October 13, 2026 meeting.", False),
+    ("On October 3, 2026, holders redeemed 3,344,937 public shares.", False),
+    ("On October 13, 2026, the Company redeemed its senior notes for cash.", False),
+])
+def test_spac_share_baseline_requires_post_redemption_reconciliation(wording, stale):
+    from ssm.gates import evaluate_gates
+    from ssm.models import Candidate, Dilution
+    from ssm.spac_review import apply_spac_redemption_review
+
+    candidate = Candidate(ticker="TEST", name="Test Inc", cik="1", exchange="Nasdaq",
+                          event_type="MERGER_UNVERIFIED", event_proof=1, price=10.83,
+                          price_as_of="2026-12-29", common_shares_as_of="2026-10-09",
+                          dilution=Dilution(common_shares=10_134_518, confidence="high"))
+    financial = "The Company is a blank check company formed to effect an initial business combination."
+    events = [{"filed": "2026-12-29", "combined_text": wording,
+               "sources": ["https://www.sec.gov/Archives/test.htm"]}]
+    cfg = load_json("config/default.json")
+    apply_spac_redemption_review(candidate, events, financial, cfg, today=date(2026, 12, 29))
+    assert bool(candidate.event_terms.get("common_share_baseline_stale")) is stale
+    assert (candidate.basic_market_cap() is None) is stale
+    assert "spac_redemption_price_per_share_usd" not in candidate.event_terms
+    assert evaluate_gates(candidate, cfg)[0] == "DATA_HOLD"
+
+
+def test_spac_dated_redemption_price_and_quote_allow_comparison_only_with_evidence():
+    from ssm.models import Candidate
+    from ssm.spac_review import apply_spac_redemption_review
+
+    candidate = Candidate(ticker="TEST", price=10.80, price_as_of="2026-12-29")
+    financial = "We are a special purpose acquisition company."
+    event = {"filed": "2026-12-30",
+             "combined_text": "As of December 29, 2026, the public share redemption price was $10.50 per share.",
+             "sources": ["https://www.sec.gov/Archives/test.htm"]}
+    cfg = load_json("config/default.json")
+    apply_spac_redemption_review(candidate, [event], financial, cfg, today=date(2026, 12, 30))
+    assert candidate.event_terms["spac_redemption_price_per_share_usd"] == 10.50
+    assert candidate.event_terms["spac_redemption_value_as_of"] == "2026-12-29"
+    assert candidate.event_terms["spac_redemption_premium_pct"] == pytest.approx((10.8 / 10.5 - 1) * 100)
+    assert not candidate.event_terms.get("spac_redemption_review_required")
+
+
+def test_corporate_share_buybacks_and_debt_redemption_do_not_trigger_spac_review():
+    from ssm.models import Candidate, Dilution
+    from ssm.spac_review import apply_spac_redemption_review
+
+    candidate = Candidate(ticker="TEST", price=5, common_shares_as_of="2026-10-09",
+                          dilution=Dilution(common_shares=2_000_000, confidence="high"))
+    event = {"filed": "2026-12-30",
+             "combined_text": "The Company repurchased 200,000 shares and redeemed all its senior notes."}
+    apply_spac_redemption_review(candidate, [event], "", load_json("config/default.json"))
+    assert candidate.event_terms == {}
+    assert candidate.basic_market_cap() == 10_000_000

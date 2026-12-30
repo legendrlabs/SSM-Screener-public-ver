@@ -18,6 +18,7 @@ from .ma_discovery import OWNERSHIP_PROPOSAL_FORMS, TENDER_FORMS, name_index, di
 from .ma_review import (issuer_role, variable_tender_terms, offer_spread_gate,
                         completed_target_common_conversion, limited_tender_terms)
 from .financial_recapitalization import financial_capital_contexts
+from .spac_review import apply_spac_redemption_review
 
 OFFERING_FORMS = {"S-1", "S-3", "424B3", "424B5"}
 OWNERSHIP_FORMS = OWNERSHIP_PROPOSAL_FORMS | {"SC 13G", "SC 13G/A",
@@ -433,6 +434,8 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
                 f"{len(post_baseline_events)} completed/reportable capital event(s); "
                 "updated share count and instrument retirements are unresolved."
             )
+
+    apply_spac_redemption_review(c, capital_events, financial_text, cfg)
 
     if c.event_terms.get('warrant_reconciliation_required') and c.dilution.confidence != 'high':
         c.dilution.confidence = 'low'
