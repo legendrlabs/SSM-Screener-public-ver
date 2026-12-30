@@ -3,7 +3,7 @@ import csv, json, os, re
 from pathlib import Path
 from .models import Candidate, Dilution
 from .progress import progress
-from .event_rules import classify_event, MERGER_KINDS
+from .event_rules import classify_event, MERGER_KINDS, PROXY_FORMS
 from .dilution import heuristic_extract_dilution, apply_override
 from .gates import evaluate_gates
 from .scoring import score_candidate, bucket_candidate
@@ -14,14 +14,15 @@ from .events import review_material_events, event_terms, event_status
 from .securities import resolve_security
 from .recapitalization import reconcile_capital_context
 from .capital_evidence import completed_warrant_exercise_evidence
-from .ma_discovery import OWNERSHIP_PROPOSAL_FORMS, TENDER_FORMS, name_index, discover
-from .ma_review import issuer_role, variable_tender_terms, offer_spread_gate, completed_target_common_conversion
+from .ma_discovery import OWNERSHIP_PROPOSAL_FORMS, TENDER_FORMS, name_index, discover, plain_text
+from .ma_review import (issuer_role, variable_tender_terms, offer_spread_gate,
+                        completed_target_common_conversion, limited_tender_terms)
 from .financial_recapitalization import financial_capital_contexts
+from .spac_review import apply_spac_redemption_review
 
 OFFERING_FORMS = {"S-1", "S-3", "424B3", "424B5"}
 OWNERSHIP_FORMS = OWNERSHIP_PROPOSAL_FORMS | {"SC 13G", "SC 13G/A",
                                               "SCHEDULE 13G", "SCHEDULE 13G/A"}
-PROXY_FORMS = {"DEF 14A", "PRE 14A"}
 
 def load_json(path):
     with open(path, encoding="utf-8") as f:
@@ -125,7 +126,7 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
             try:
                 body = sec.submission_text(filing['filename'])
                 if filing.get('form') not in OWNERSHIP_FORMS:
-                    c.event_type, c.event_proof, c.event_summary = classify_event(body)
+                    c.event_type, c.event_proof, c.event_summary = classify_event(body, form=filing.get("form"))
                     c.event_status = event_status(body, c.event_type, c.event_proof)
                     c.event_terms = event_terms(body, c.event_type)
                 c.event_sources = ['https://www.sec.gov/Archives/' + filing['filename']]
@@ -205,6 +206,12 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
     # Ambiguous party direction never yields TARGET or a priced arbitrage.
     if selected:
         primary = selected.get("text") or ""
+        if c.latest_event_form in TENDER_FORMS:
+            limited = limited_tender_terms(plain_text(primary))
+            if limited:
+                c.event_terms.update(limited, cash_per_share_usd=None,
+                                     consideration_type="CONDITIONAL_TENDER")
+                c.event_terms.pop("gross_cash_spread_pct", None)
         if primary and (c.event_type.startswith("MERGER") or
                         c.event_type in {"ASSET_SALE_ACQUISITION", "MATERIAL_DEFINITIVE_AGREEMENT",
                                          "MERGER_CASH_CVR", "MERGER_UNVERIFIED"}):
@@ -245,7 +252,7 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
         # Ownership bodies never reclassify the issuer event; only
         # independent transaction evidence (ma_discovery / issuer 8-K) can.
         if filing.get('form') not in OWNERSHIP_FORMS:
-            label, proof, summary = classify_event(txt)
+            label, proof, summary = classify_event(txt, form=filing.get("form"))
             if label != "OTHER" and not selected:
                 c.event_type = label
             if not selected:
@@ -428,6 +435,8 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
                 "updated share count and instrument retirements are unresolved."
             )
 
+    apply_spac_redemption_review(c, capital_events, financial_text, cfg)
+
     if c.event_terms.get('warrant_reconciliation_required') and c.dilution.confidence != 'high':
         c.dilution.confidence = 'low'
         c.data_warnings.append('New event warrant tranche must be reconciled against the financial filing baseline; max() cannot establish the updated total.')
@@ -479,22 +488,24 @@ def _review_target_completion(sec, linked, cfg, existing=None):
         if filing is None:
             return False
         selected, reviewed, warnings = review_material_events(sec, linked.cik, filing, cfg)
-        if not selected or selected["event_status"] not in {"COMPLETED", "TERMINAL"}:
+        if not selected:
             return False
         if selected["event_type"] not in MERGER_KINDS | {"TERMINAL_MERGER"}:
             return False
         latest = max(linked.latest_event_date or "", getattr(existing, "latest_event_date", "") or "")
         if (selected.get("filed") or "") < latest:
             return False
-        narrative = selected.get("narrative") or selected.get("text") or ""
-        if not completed_target_common_conversion(narrative):
+        narrative = selected.get("combined_text") or selected.get("narrative") or selected.get("text") or ""
+        if not completed_target_common_conversion(narrative, linked.name):
             return False
         linked.event_terms.update(selected["terms"])
         linked.event_terms.update(ma_role="TARGET", target_common_conversion_verified=True,
                                  target_lifecycle_source_accession=selected.get("accession"))
         linked.event_terms.pop("nonbinding_proposal_review_required", None)
+        linked.event_terms.pop("target_completion_review_required", None)
+        linked.event_terms["deal_status"] = "TERMINAL" if selected["event_status"] == "TERMINAL" else "COMPLETED"
         linked.event_type = selected["event_type"]
-        linked.event_status = selected["event_status"]
+        linked.event_status = linked.event_terms["deal_status"]
         linked.latest_event_date = selected.get("filed")
         linked.latest_event_form = selected.get("form")
         linked.latest_event_accession = selected.get("accession")
@@ -511,11 +522,47 @@ def _review_target_completion(sec, linked, cfg, existing=None):
         return False
 
 
+def _ownership_proposal_key(linked):
+    reporter = linked.event_terms.get("proposal_reporting_person") or linked.event_terms.get("filing_cik")
+    return f"{linked.cik}|{reporter}" if reporter else None
+
+
+def _record_ownership_proposal(proposals, linked):
+    terms = linked.event_terms
+    closed = terms.get("ownership_proposal_closed", False)
+    if not (closed or terms.get("nonbinding_proposal_review_required")):
+        return
+    key = _ownership_proposal_key(linked)
+    if not (key and linked.latest_event_date and linked.latest_event_accession):
+        return
+    record = {
+        "ticker": linked.ticker, "cik": linked.cik, "filed": linked.latest_event_date,
+        "accession": linked.latest_event_accession, "sources": linked.event_sources.copy(),
+        "closed": closed, "proposed_price_per_share_usd": terms.get("proposed_price_per_share_usd"),
+        "gate_status": "DATA_HOLD",
+    }
+    prior = proposals.get(key)
+    if not prior or (record["filed"], record["accession"]) >= (prior["filed"], prior["accession"]):
+        proposals[key] = record
+
+
+def _issuer_ownership_filings(sec, cik, cutoff):
+    recent = sec.submissions(cik).get("filings", {}).get("recent", {})
+    for form, filed, accession, doc in zip(
+            recent.get("form", []), recent.get("filingDate", []),
+            recent.get("accessionNumber", []), recent.get("primaryDocument", [])):
+        if form in OWNERSHIP_PROPOSAL_FORMS and filed >= cutoff and accession and doc:
+            yield {"form": form, "cik": cik, "filed": filed, "accession": accession,
+                   "filename": f"edgar/data/{int(cik)}/{accession.replace('-', '')}/{doc}"}
+
+
 def scan(days=7, config_path="config/default.json", watchlist_path="config/watchlist.csv",
-         overrides_path="config/overrides.json", incremental_state_path=None):
+         overrides_path="config/overrides.json", incremental_state_path=None, *,
+         ownership_proposal_state_path=None):
     progress("scan.start", days=days, incremental=incremental_state_path is not None)
     cfg = load_json(config_path)
     previous_entries = {}
+    previous_proposals = None
     previous_run_id = None
     ownership_discovery_version = 0
     if incremental_state_path is not None:
@@ -523,6 +570,7 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         if previous.get("schema_version") != 1 or not isinstance(previous.get("entries"), dict):
             raise ValueError("Incompatible incremental checkpoint; run full scan")
         previous_entries = previous["entries"]
+        previous_proposals = previous.get("ownership_proposals")
         ownership_discovery_version = previous.get("ownership_discovery_version", 0)
         previous_run_id = previous.get("run_id")
         if not previous_run_id:
@@ -534,6 +582,16 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         if (not isinstance(prior_full_at, str) or not prior_full_at.strip()
                 or type(prior_full_days) is not int or prior_full_days < 7):
             raise ValueError("Incremental checkpoint missing a seven-day full baseline")
+    elif ownership_proposal_state_path is not None:
+        try:
+            prior = load_json(ownership_proposal_state_path)
+            if isinstance(prior, dict):
+                previous_proposals = prior.get("ownership_proposals")
+        except (OSError, ValueError):
+            pass
+    if incremental_state_path is None:
+        cfg["_ownership_proposal_history_status"] = (
+            "INHERITED" if isinstance(previous_proposals, dict) else "UNAVAILABLE")
     overrides = load_json(overrides_path) if Path(overrides_path).exists() else {}
     sec = SecClient()
     progress("tickers.start")
@@ -555,6 +613,11 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
     # pages is not treated as a newly discovered event on every run.
     from datetime import date, timedelta
     ledger_cutoff = (date.today() - timedelta(days=10)).isoformat()
+    proposal_cutoff = (date.today() - timedelta(days=cfg.get('event_max_age_days', 60))).isoformat()
+    proposals = {k: v for k, v in previous_proposals.items()
+                 if isinstance(v, dict) and isinstance(v.get("filed"), str)
+                 and v["filed"] >= proposal_cutoff and v.get("accession")} if isinstance(previous_proposals, dict) else {}
+    examined_ownership = set()
     encountered = {k: v for k, v in previous_entries.items()
                    if isinstance(v, str) and v >= ledger_cutoff}
     discovery_count = 0
@@ -618,7 +681,11 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
                 ma_reads += 1
             try:
                 linked = discover(sec, filing, ma_index)
-                if linked:
+                if is_ownership:
+                    examined_ownership.add(filing.get("accession"))
+                    if linked:
+                        _record_ownership_proposal(proposals, linked)
+                if linked and not linked.event_terms.get("ownership_proposal_closed"):
                     t = linked.ticker
                     prior = ma_linked.get(t)
                     if prior is None:
@@ -686,11 +753,37 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
             c.data_warnings.append(f"Pipeline error: {e}")
             out.append(c)
 
+    # On a delta, re-check ownership filings for issuers reappearing with a
+    # newer disclosure. This recovers proposals beyond the delta's filing
+    # window without re-scanning the market or rewriting the primary event.
+    if incremental_state_path is not None and event_forms & OWNERSHIP_PROPOSAL_FORMS:
+        for cik in sorted({c.cik for c in out if c.security_type == "COMMON_EQUITY"}):
+            try:
+                for filing in _issuer_ownership_filings(sec, cik, ledger_cutoff):
+                    accession = filing["accession"]
+                    if accession in examined_ownership:
+                        continue
+                    if ownership_read_limit is not None and ownership_reads >= ownership_read_limit:
+                        ownership_budget_exceeded += 1
+                        continue
+                    ownership_reads += 1
+                    linked = discover(sec, filing, ma_index)
+                    examined_ownership.add(accession)
+                    if linked and linked.cik == cik:
+                        _record_ownership_proposal(proposals, linked)
+            except Exception as exc:
+                ma_unmatched += 1
+                ma_unresolved.append({"cik": cik, "reason": f"ownership_history_{type(exc).__name__}"})
+
     # Target issuer is a distinct discovery record. Do not insert the large
     # acquirer into the microcap investment universe or apply its equity data
     # to a different listed subject company.
     by_candidate = {c.ticker: c for c in out}
     for ticker, linked in ma_linked.items():
+        if linked.event_terms.get("nonbinding_proposal_review_required"):
+            latest_proposal = proposals.get(_ownership_proposal_key(linked), {})
+            if latest_proposal.get("closed"):
+                continue
         existing = by_candidate.get(ticker)
         if _review_target_completion(sec, linked, cfg, existing):
             if existing is not None:
@@ -713,6 +806,17 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
                     if url not in existing.event_sources:
                         existing.event_sources.append(url)
                 existing.event_terms.setdefault("third_party_discovery", linked.event_terms)
+                if linked.event_terms.get("limited_tender_review_required"):
+                    existing.event_terms.pop("gross_cash_spread_pct", None)
+                    existing.gate_status = existing.bucket = "DATA_HOLD"
+                    existing.data_warnings.append("Conditional tender; accepted share quantity requires review.")
+                if linked.event_terms.get("target_completion_review_required"):
+                    existing.event_status = linked.event_status
+                    existing.event_terms["target_completion_review_required"] = True
+                    existing.event_terms.pop("gross_cash_spread_pct", None)
+                    existing.gate_status = existing.bucket = "DATA_HOLD"
+                    existing.data_warnings.append(
+                        "Completion reported; issuer common-share conversion requires reconciliation.")
                 continue
             # Reuse the issuer's own quote solely for a gross-spread screen.
             # This does not transfer FD or market capitalization from another firm.
@@ -755,6 +859,16 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         else:
             represented.add(c.cik)
 
+    for c in out:
+        if c.event_terms.get("target_common_conversion_verified"):
+            proposals = {k: p for k, p in proposals.items() if p.get("cik") != c.cik}
+    active_proposals = [p for p in proposals.values() if not p.get("closed")]
+    for c in out:
+        issuer_proposals = [p for p in active_proposals if p.get("cik") == c.cik]
+        if issuer_proposals:
+            c.event_terms["active_ownership_proposals"] = issuer_proposals
+    cfg["_active_ownership_proposals"] = active_proposals
+
     cfg["_ma_unresolved_filings"] = ma_unresolved
     cfg["_ma_discovery_count"] = len(ma_linked)
     cfg["_ma_discovery_form_unmatched_count"] = ma_unmatched
@@ -773,6 +887,7 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         "ownership_discovery_version": 1,
         "run_id": os.environ.get("GITHUB_RUN_ID"),
         "entries": encountered,
+        "ownership_proposals": proposals,
         "last_full_completed_at_utc": None,
         "last_full_lookback_days": None,
     }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import date
 from .models import Candidate
-from .ma_review import offer_spread_gate
+from .ma_review import limited_tender_description, offer_spread_gate
 
 def _age_days(iso_date, today=None):
     if not iso_date: return None
@@ -16,6 +16,10 @@ def evaluate_gates(c: Candidate, cfg):
     if c.event_type == 'LIQUIDATION_DISTRIBUTION' and c.event_terms.get('liquidation_common_trading_terminated'):
         return 'EXCLUDED', ['Common shares ceased trading/cancelled in completed liquidation; residual trust distributions are not a new common-equity entry.']
     if c.event_status in {'TERMINAL', 'CANCELLED'}: return 'EXCLUDED', [f'Event status {c.event_status}; excluded from active research candidates.']
+    if c.event_terms.get("spac_redemption_review_required"):
+        return "DATA_HOLD", ["SPAC redemption value or comparable current market quote is unresolved."]
+    if c.event_terms.get("target_completion_review_required"):
+        return "DATA_HOLD", ["Completion reported; issuer common-share conversion requires reconciliation."]
     if c.event_terms.get("nonbinding_proposal_review_required"):
         return "DATA_HOLD", ["Non-binding acquisition proposal; definitive terms, financing and approvals remain unverified."]
     role = c.event_terms.get("ma_role")
@@ -25,6 +29,8 @@ def evaluate_gates(c: Candidate, cfg):
         return "DATA_HOLD", ["Asset purchase financed by notes/preferred/equity: not a cash takeout of this issuer; capital and FD remain unresolved."]
     if c.event_terms.get("variable_offer_review_required"):
         return "DATA_HOLD", ["Aggregate tender formula requires final record-date liabilities, outstanding shares and FD, not an indicative fixed share price."]
+    if c.event_terms.get("limited_tender_review_required"):
+        return "DATA_HOLD", [limited_tender_description(c.event_terms)]
     spread_check = offer_spread_gate(
         c.event_terms, c.price, event_type=c.event_type,
         event_status=c.event_status, price_as_of=c.price_as_of,

@@ -2,7 +2,7 @@ from __future__ import annotations
 import re
 from typing import Tuple
 from .financial_review import visible_filing_text
-from .transactions import closing_evidence, reverse_structure, sentences
+from .transactions import MODAL_MAY, closing_evidence, reverse_structure, sentences
 
 
 def operative_text(text: str) -> str:
@@ -64,7 +64,7 @@ def asset_transaction_evidence(t):
     evidence = []
     for sentence in sentences(t):
         if ASSET_TRANSACTION.search(sentence) and not re.search(
-                r'\bif\b|\bwould\b|\bmay\b|\bpropos\w*\b|\bconsider\w*\b', sentence, re.I):
+                r'\bif\b|\bwould\b|' + MODAL_MAY + r'|\bpropos\w*\b|\bconsider\w*\b', sentence, re.I):
             evidence.append(sentence)
     return evidence
 
@@ -246,14 +246,14 @@ def asset_closing_evidence(t):
             + term + r'\b|\bclosing\s+of\s+the\s+' + term +
             r'\b[^.;]{0,40}?\b(?:occurred|has occurred)\b', re.I)
         for sentence in sentences(t):
-            if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
+            if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|' + MODAL_MAY + r'|'
                          r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
                          r'\bupon\b', sentence, re.I):
                 continue
             if closing_term.search(sentence):
                 return sentence
     for sentence in sentences(t):
-        if not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
+        if not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|' + MODAL_MAY + r'|'
                          r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
                          r'\bupon\b', sentence, re.I):
             for pattern in whole_subsidiary:
@@ -261,7 +261,7 @@ def asset_closing_evidence(t):
                 if match and not NON_ASSET_OBJECT.search(match.group()):
                     return sentence
         for clause in _clauses(sentence):
-            if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|'
+            if re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|' + MODAL_MAY + r'|'
                          r'\bexpected\b|\banticipat\w*\b|\bsubject to\b|'
                          r'\bupon\b', clause, re.I):
                 continue
@@ -303,7 +303,7 @@ def merger_cash_consideration(t):
 def signed_merger_agreement(t):
     for clause in sentences(t):
         if not re.search(r'(?:entered into|executed|signed).{0,300}(?:merger agreement|agreement and plan of merger|business combination agreement)',clause,re.I):continue
-        if not re.search(r'\bif\b|\bwould\b|\bcould\b|\bmay\b|\bexpects? to enter\b|\bplans? to enter\b',clause,re.I):return True
+        if not re.search(r'\bif\b|\bwould\b|\bcould\b|' + MODAL_MAY + r'|\bexpects? to enter\b|\bplans? to enter\b',clause,re.I):return True
     return False
 
 def merger_share_consideration(t):
@@ -364,7 +364,7 @@ def current_liquidation(t):
 
 def adopted_rights_plan(t):
     for sentence in re.split(r'(?<=[.;])\s+', t):
-        if re.search(r'\bif\b|\bunless\b|\bwould\b|\bmay\b|\b(?:not|never)\s+(?:yet\s+)?(?:adopted|approved)\b', sentence, re.I):
+        if re.search(r'\bif\b|\bunless\b|\bwould\b|' + MODAL_MAY + r'|\b(?:not|never)\s+(?:yet\s+)?(?:adopted|approved)\b', sentence, re.I):
             continue
         if re.search(r'\b(?:adopted|approved)\b.{0,90}\b(?:stockholder|shareholder)(?: protection)? rights plan\b', sentence, re.I):
             return True
@@ -373,7 +373,7 @@ def adopted_rights_plan(t):
 
 def resale_registration(t):
     for sentence in re.split(r'(?<=[.;])\s+', t[:2500]):
-        if re.search(r'\bif\b|\bwould\b|\bmay\b|\bnot\b', sentence, re.I):
+        if re.search(r'\bif\b|\bwould\b|' + MODAL_MAY + r'|\bnot\b', sentence, re.I):
             continue
         if re.search(r'\b(?:company|registrant|issuer)\b.{0,40}registered for resale\b', sentence, re.I):
             return True
@@ -382,7 +382,7 @@ def resale_registration(t):
 
 def closed_debt_equity_exchange(t):
     closed = any(re.search(r'\b(?:closed|completed|consummated)\b.{0,50}backstop exchange\b', sentence, re.I)
-                 and not re.search(r'\bif\b|\bwill\b|\bmay\b|\bwould\b|\bnot\b|\bexpected\b', sentence, re.I)
+                 and not re.search(r'\bif\b|\bwill\b|' + MODAL_MAY + r'|\bwould\b|\bnot\b|\bexpected\b', sentence, re.I)
                  for sentence in re.split(r'(?<=[.;])\s+', t))
     return bool(closed and re.search(r'\bnotes\b.{0,120}\bfor\b.{0,30}\b(?:shares of )?common stock\b', t, re.I))
 
@@ -397,15 +397,41 @@ def merger_consideration(t):
         return 'STOCK'
     return 'UNVERIFIED'
 
-def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
+PROXY_FORMS = frozenset({"DEF 14A", "PRE 14A"})
+
+_PROXY_MERGER_VOTE = re.compile(
+    r"\b(?:to (?:consider and )?(?:vote (?:on|upon)|approve|adopt)|"
+    r"vote (?:on|upon|for)|proposal to (?:approve|adopt))\s+"
+    r"(?:and (?:approve|adopt)\s+)?(?:the |our |proposed )*"
+    r"(?:agreement and plan of merger|merger(?: agreement| proposal)?|"
+    r"business combination(?: agreement| proposal)?)\b"
+)
+
+
+_PROXY_FUTURE_VOTE = re.compile(
+    r"\b(?:right|eligible|entitled) to (?:consider and )?(?:vote|approve)\b|"
+    r"\b(?:if|once|when)\b.{0,65}\b(?:submitted|presented|brought)\b|"
+    r"\bat (?:a|an) (?:future|subsequent|later) (?:special )?(?:general )?meeting\b"
+)
+
+
+def classify_event(text: str, *, cleaned=False, form=None) -> Tuple[str, int, str]:
     t = (text if cleaned else operative_text(text)).lower()
+    signed_proxy_merger = form in PROXY_FORMS and signed_merger_agreement(t)
+    proxy_merger_vote = form in PROXY_FORMS and any(
+        _PROXY_MERGER_VOTE.search(clause)
+        and not re.search(r"\b(?:not|never|no meeting|hypothetical)\b", clause)
+        and not _PROXY_FUTURE_VOTE.search(clause)
+        for clause in sentences(t)
+    )
+    allow_merger = form not in PROXY_FORMS or signed_proxy_merger or proxy_merger_vote
     terminal = bool(re.search(r'(?:separate existence.{0,60}ceased|ceased to exist as a separate entity)', t)
                     and re.search(r'converted into.{0,140}(?:cash|\$)|no longer.{0,50}(?:listed|traded)', t))
     anchor = None
     if terminal:
         anchor = 'TERMINAL_MERGER'
     elif any(re.search(r'(?:has |have |company |parties )terminated.{0,40}(?:merger|business combination) agreement|(?:merger|business combination) agreement (?:was|has been) terminated',clause)
-             and not re.search(r'\bif\b|\bwould\b|\bwill\b|\bmay\b|\bnot\b|\bsubject to\b',clause) for clause in sentences(t)):
+             and not re.search(r'\bif\b|\bwould\b|\bwill\b|' + MODAL_MAY + r'|\bnot\b|\bsubject to\b',clause) for clause in sentences(t)):
         anchor = 'MERGER_TERMINATED'
     elif current_liquidation(t):
         anchor = 'LIQUIDATION_DISTRIBUTION'
@@ -468,7 +494,20 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
     # of shares or beneficial ownership is a securities transaction.
     if 'ASSET_SALE_ACQUISITION' in scores and not asset_transaction_evidence(t):
         del scores['ASSET_SALE_ACQUISITION']
+    if not allow_merger:
+        # An issuer's historical private placements, redemptions and other
+        # keyword hits do not turn a routine proxy into a current catalyst.
+        scores.clear()
+        if anchor in MERGER_KINDS | {'MERGER_TERMINATED', 'TERMINAL_MERGER'}:
+            anchor = None
+            terminal = False
+        if not scores and not anchor:
+            return 'OTHER', 0, ''
+    if not anchor and proxy_merger_vote:
+        anchor = 'MERGER_UNVERIFIED'
     label = anchor or (max(scores, key=scores.get) if scores else "OTHER")
+    if proxy_merger_vote and not signed_proxy_merger and label in MERGER_KINDS:
+        return label, 1, label.replace("_", " ").title()
     proof = 0
     nonbinding = bool(re.search(r"\bnon[- ]binding\b|\bletter of intent\b|\bpreliminary\b|\bexplor(?:e|ing)\b|\bconsidering\b", t))
     if nonbinding:
@@ -476,7 +515,7 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
     else:
         if re.search(r"\bdefinitive agreement\b|\bbinding agreement\b|\bentered into\b|\bexecuted\b|\bsigned\b", t): proof = max(proof, 2)
         for sentence in re.split(r'(?<=[.;])\s+', t):
-            if re.search(r'\bclosed\b|\bconsummated\b|\bcompleted\b|\bfunded\b|\beffected\b', sentence) and not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|\bexpected\b|\banticipat\w*\b|\bsubject to\b|\bupon\b', sentence):
+            if re.search(r'\bclosed\b|\bconsummated\b|\bcompleted\b|\bfunded\b|\beffected\b', sentence) and not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|' + MODAL_MAY + r'|\bexpected\b|\banticipat\w*\b|\bsubject to\b|\bupon\b', sentence):
                 # Securities trades effected/completed by reporting persons
                 # do not complete an issuer transaction.
                 if SECURITIES_CONTEXT.search(sentence) and not asset_transaction_evidence(sentence):
@@ -509,6 +548,6 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
         proof = 2
     if anchor == 'STRATEGIC_INVESTMENT_PIPE':
         for sentence in re.split(r'(?<=[.;])\s+', t):
-            if re.search(r'\b(?:financing|private placement|investment)\b.{0,30}\b(?:closed|was completed|was consummated)\b', sentence) and not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|\bmay\b|\bexpected\b|\bsubject to\b', sentence):
+            if re.search(r'\b(?:financing|private placement|investment)\b.{0,30}\b(?:closed|was completed|was consummated)\b', sentence) and not re.search(r'\bif\b|\bnot\b|\bwill\b|\bwould\b|' + MODAL_MAY + r'|\bexpected\b|\bsubject to\b', sentence):
                 proof = 3
     return label, proof, label.replace("_", " ").title() if label != "OTHER" else ""

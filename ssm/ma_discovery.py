@@ -6,14 +6,23 @@ Only uniquely resolved listed-company identities are attached to a source.
 from __future__ import annotations
 import html
 import re
+from datetime import date
 from .models import Candidate
-from .ma_review import variable_tender_terms
+from .transactions import DATE, MODAL_MAY, iso_date, sentences
+from .ma_review import limited_tender_terms, variable_tender_terms
 
 OWNERSHIP_PROPOSAL_FORMS = frozenset({"SC 13D", "SC 13D/A", "SCHEDULE 13D", "SCHEDULE 13D/A"})
 
 TENDER_FORMS = frozenset({
     "SC TO-C", "SC TO-T", "SC TO-T/A", "SC 14D9", "SC 14D9/A",
 })
+_ACTIVE_CLOSING = (
+    r"\b(?:completed|consummated|closed)\s+(?:(?:its|the|previously|announced)\s+)*"
+    r"(?:acquisition of|merger (?:with|of))\s+"
+)
+_NON_ACTUAL_CLOSING = re.compile(
+    r"\b(?:if|unless|would|could|will|not|expect\w*|anticipat\w*|"
+    r"subject to|upon|scheduled|planned)\b|" + MODAL_MAY, re.I)
 LEGAL = re.compile(r"\b(?:corporation|corp\.?|inc\.?|incorporated|holdings|ltd\.?|limited|company|co\.?)$", re.I)
 
 
@@ -64,9 +73,9 @@ def _named_target_candidates(text, form):
         ):
             candidates.extend(m.group(1).strip() for m in re.finditer(pattern, text, re.I))
     # Only operative acquisition clauses, not incidental company mentions.
-    pattern = (r"\b(?:to acquire|acquisition of|acquire all (?:of )?(?:the )?(?:outstanding )?"
+    pattern = (r"(?:" + _ACTIVE_CLOSING + r"|\b(?:to acquire|acquisition of|acquire all (?:of )?(?:the )?(?:outstanding )?"
                r"shares of|tender offer to (?:acquire|purchase) (?:all )?(?:of )?(?:the )?"
-               r"(?:outstanding )?(?:common )?(?:shares|stock) of)\s+"
+               r"(?:outstanding )?(?:common )?(?:shares|stock) of)\s+)"
                r"([A-Z][A-Za-z0-9&.'-]*(?:\s+[A-Z][A-Za-z0-9&.'-]*){0,7})")
     for match in re.finditer(pattern, text, re.I):
         candidate = re.split(r"\s+(?:by|for|from|through|pursuant|at|in|under|which|whose)\b", match.group(1), maxsplit=1, flags=re.I)[0]
@@ -116,17 +125,75 @@ def _ownership_subject(body, index):
     return meta, meta["name"], "ownership_declared_issuer_sec_exchange_identity"
 
 
-def extract_terms(text, form):
+def _target_completion_reported(text, target_name, filed):
+    target = normalized(target_name)
+    if not target:
+        return False
+    target_pattern = r"[\s&.'’-]+".join(re.escape(part) for part in target.split())
+    target_pattern += (r"(?:,?\s+(?:incorporated|inc|corporation|corp|company|co|llc|ltd|limited))?"
+                       r"(?=\s*(?:[,;.!?]|$)|\s+(?:pursuant|under|in accordance|on|as|from|for|"
+                       r"the transaction|the acquisition|the merger)\b)")
+    for clause in sentences(text):
+        hit = re.search(_ACTIVE_CLOSING, clause, re.I)
+        if not hit or _NON_ACTUAL_CLOSING.search(clause):
+            continue
+        if not re.match(target_pattern, clause[hit.end():], re.I):
+            continue
+        date_match = re.search(DATE, clause, re.I)
+        if date_match and filed:
+            close_date = iso_date(date_match[0])
+            if not close_date or not 0 <= (date.fromisoformat(filed) - date.fromisoformat(close_date)).days <= 7:
+                continue
+        return True
+    return False
+
+
+_OWNERSHIP_BID = re.compile(
+    r"\b(?:proposal|propos(?:e|es|ed|ing)|offer(?:ed|s|ing)?)"
+    r"(?:\s*\([^)]{1,100}\)|,\s*subject to [^,.!?]{1,100},)?"
+    r"\s+to\s+(acquire|purchase|buy|take)\s+", re.I)
+_PROPOSAL_PRICE = re.compile(
+    r"\b(?:price of|offer of|for|at)\s+\$\s*(\d{1,5}(?:\.\d+)?)"
+    r"\s+per\s+(?:common\s+)?share\b", re.I)
+
+
+def _ownership_bid_clause(text, target_name):
+    for clause in sentences(text):
+        for bid in _OWNERSHIP_BID.finditer(clause):
+            prefix = clause[:bid.start()]
+            if re.search(
+                    r"\b(?:not|no|might|could|would|if|unless|whether|considering|"
+                    r"withdrew|withdrawn|terminated)\b|" + MODAL_MAY, prefix, re.I):
+                continue
+            target = clause[bid.end():]
+            if re.match(r"(?:additional|further|some)\b", target, re.I) or re.search(
+                    r"\bopen[- ]market\b", target, re.I):
+                continue
+            if bid[1].lower() == "take" and re.match(r".{1,100}\bprivate\b", target, re.I):
+                return clause
+            if re.match(r"(?:100\s*%|all|the (?:entire|remaining))\s+"
+                        r"(?:of\s+)?(?:the\s+)?[^.;]{0,75}\b(?:shares|stock|equity)\b",
+                        target, re.I):
+                return clause
+            if target_name and normalized(target).startswith(normalized(target_name) + " ") and (
+                    _PROPOSAL_PRICE.search(clause) or re.search(
+                        r"\b(?:non[ -]?binding|going[ -]private)\b", prefix, re.I)):
+                return clause
+    return None
+
+
+def extract_terms(text, form, *, target_name="", filed=None):
     """Conservative transaction facts: unknown is never represented as absent."""
     t = re.sub(r"\s+", " ", text)
     lower = t.lower()
-    is_merger = "merger agreement" in lower or "agreement and plan of merger" in lower
+    active_close = form in {"8-K", "8-K/A"} and _target_completion_reported(t, target_name, filed)
+    is_merger = "merger agreement" in lower or "agreement and plan of merger" in lower or active_close
     is_tender = "tender offer" in lower or "schedule to" in lower
-    is_proposal = form in OWNERSHIP_PROPOSAL_FORMS and bool(re.search(
-        r"\b(?:non[ -]?binding (?:proposal|offer)|going[ -]private (?:proposal|transaction)|"
-        r"proposal.{0,100}(?:acquire|purchase).{0,100}(?:shares|stock)|"
-        r"non[ -]?binding letter.{0,300}(?:take.{0,40}private|acquire.{0,100}shares))\b", t, re.I))
-    if not (is_merger or is_tender or is_proposal):
+    is_ownership = form in OWNERSHIP_PROPOSAL_FORMS
+    proposal_clause = _ownership_bid_clause(t, target_name) if is_ownership else None
+    if is_ownership and not proposal_clause:
+        return None
+    if not (is_merger or is_tender or proposal_clause):
         return None
     terms = {"consideration_type": "UNVERIFIED", "cash_per_share_usd": None,
              "financing_condition": "UNVERIFIED", "regulatory_approval": "UNVERIFIED",
@@ -138,11 +205,11 @@ def extract_terms(text, form):
     # Variable aggregate tenders have NO assured per-share entitlement;
     # the final debt and outstanding/fully-diluted share count are unknown.
     variable = variable_tender_terms(t)
-    if variable:
-        terms.update(variable)
+    limited = limited_tender_terms(t) if is_tender and not variable else {}
+    terms.update(variable or limited)
     # Reject nominal/par-value clauses even if a nearby unrelated sentence says cash.
     # Price and cash entitlement must be in the same bounded clause.
-    for m in re.finditer(r"\$\s*(\d{1,5}(?:\.\d+)?)\s+per\s+(?:common\s+)?share\b", t, re.I) if not variable else []:
+    for m in re.finditer(r"\$\s*(\d{1,5}(?:\.\d+)?)\s+per\s+(?:common\s+)?share\b", t, re.I) if not (variable or limited) else []:
         clause_start = max(t.rfind(".", 0, m.start()), t.rfind(";", 0, m.start()), t.rfind(":", 0, m.start()))
         clause_end_candidates = [p for p in (t.find(".", m.end()), t.find(";", m.end())) if p >= 0]
         clause_end = min(clause_end_candidates) if clause_end_candidates else len(t)
@@ -155,6 +222,8 @@ def extract_terms(text, form):
             break
     if re.search(r"\b(?:stock|share)\s+(?:consideration|exchange ratio)\b", t, re.I):
         terms["consideration_type"] = "CASH_AND_STOCK_UNVERIFIED" if terms["cash_per_share_usd"] else "STOCK_UNVERIFIED"
+    if limited:
+        terms["consideration_type"] = "CONDITIONAL_TENDER"
     quarter = re.search(r"\b(?:expected|anticipated) to close (?:in|during) (?:the )?"
                         r"(first|second|third|fourth) quarter of (?:calendar |fiscal )?(?:year )?(20\d\d)", t, re.I)
     if quarter:
@@ -173,7 +242,11 @@ def extract_terms(text, form):
         terms["regulatory_approval"] = "REQUIRED_OR_REFERENCED"
     if re.search(r"\b(?:minimum (?:tender|condition)|majority of (?:the )?outstanding shares)\b", t, re.I):
         terms["minimum_tender"] = "CONDITION_REFERENCED"
-    closed = re.search(r"\b(?:merger|acquisition|tender offer)\b.{0,65}\b(?:has been completed|was consummated|has closed)\b", t, re.I)
+    closed = active_close or any(
+        re.search(r"\b(?:merger|acquisition|tender offer)\s+(?:has been completed|was consummated|has closed)\b",
+                  clause, re.I) and not _NON_ACTUAL_CLOSING.search(clause)
+        for clause in sentences(t)
+    )
     cancelled = re.search(r"\b(?:merger agreement|tender offer)\b.{0,65}\b(?:was terminated|has been terminated|was withdrawn)\b", t, re.I)
     signed = (re.search(r"\bentered into\s+(?:an?\s+)?(?:agreement and plan of merger|merger agreement)\b", t, re.I)
               or re.search(r"\bdefinitive agreement to acquire\b", t, re.I))
@@ -185,15 +258,15 @@ def extract_terms(text, form):
     terms["deal_status"] = ("UNVERIFIED" if cancelled and active_tender else
                             "TERMINATED" if cancelled else "COMPLETED" if closed
                             else "SIGNED" if signed else "ANNOUNCED")
-    if is_proposal:
+    if proposal_clause:
         # A proposal price is never an enforceable common-share entitlement.
         terms["deal_status"] = "PRELIMINARY"
         terms["nonbinding_proposal_review_required"] = True
-        price = re.search(r"(?:price of|offer of|for)\s+\$\s*(\d{1,5}(?:\.\d+)?)\s+per\s+(?:common\s+)?share\b", t, re.I)
+        price = _PROPOSAL_PRICE.search(proposal_clause)
         if price:
             terms["proposed_price_per_share_usd"] = float(price.group(1))
-        if terms["cash_per_share_usd"] is not None:
-            terms["cash_per_share_status"] = "PROPOSED_NONBINDING"
+        terms["cash_per_share_usd"] = None
+        terms["cash_per_share_status"] = "PROPOSED_NONBINDING"
     if terms["deal_status"] == "COMPLETED" and not closed:
         terms["deal_status"] = "ANNOUNCED"
     return terms
@@ -204,10 +277,28 @@ def discover(sec, filing, index, *, text=None):
     if form not in TENDER_FORMS | OWNERSHIP_PROPOSAL_FORMS | {"8-K", "8-K/A"}:
         return None
     if text is None:
-        text = sec.submission_text(filing["filename"])
+        document = filing["filename"]
+        if form in OWNERSHIP_PROPOSAL_FORMS:
+            document = re.sub(r"/xsl[^/]+/(?=primary_doc\.xml$)", "/", document)
+        text = sec.submission_text(document)
     subject = _ownership_subject(text, index) if form in OWNERSHIP_PROPOSAL_FORMS else None
     if form in OWNERSHIP_PROPOSAL_FORMS and subject is None:
         return None
+    proposal_reporter = None
+    proposal_closed = False
+    if subject:
+        reporter = re.search(r"<(?:\w+:)?reportingPersonName\b[^>]*>(.*?)</", text, re.I | re.S)
+        proposal_reporter = normalized(plain_text(reporter[1])) if reporter else None
+        # Use the current amendment's own language, before historical exhibits.
+        for clause in sentences(re.sub(r"\s+", " ", plain_text(text))):
+            if re.search(
+                    r"\b(?:withdrew|has withdrawn|have withdrawn|terminated) (?:its |their |the )(?:acquisition )?proposal\b|"
+                    r"\b(?:the|its|their) (?:acquisition )?proposal (?:has expired|expired|was withdrawn|"
+                    r"has been withdrawn|was terminated|has been terminated)\b",
+                    clause, re.I) and not re.search(
+                        r"\b(?:if|could|would|will|unless|not|whether)\b|" + MODAL_MAY, clause, re.I):
+                proposal_closed = True
+                break
     extra_sources = []
     if form in OWNERSHIP_PROPOSAL_FORMS | TENDER_FORMS and re.search(r"\bexhibits?\b", plain_text(text), re.I):
         # A proposal letter may be attached rather than repeated in Item 4.
@@ -216,11 +307,14 @@ def discover(sec, filing, index, *, text=None):
                 text += "\n" + sec.submission_text(doc["url"])
                 extra_sources.append(doc["url"])
     readable = plain_text(text)
-    terms = extract_terms(readable, form)
+    target, matched_name, identity = subject or _match_target(readable, form, index, filing["cik"])
+    terms = extract_terms(readable, form, target_name=target["name"] if target else "",
+                          filed=filing.get("filed"))
+    if proposal_closed:
+        terms = {"deal_status": "TERMINATED", "ownership_proposal_closed": True}
     if terms is None:
         filing["_discovery_unresolved_reason"] = "material_transaction_terms_not_resolved"
         return None
-    target, matched_name, identity = subject or _match_target(readable, form, index, filing["cik"])
     if target is None:
         filing["_discovery_unresolved_reason"] = "listed_subject_identity_not_unique_or_unavailable"
         return None
@@ -236,6 +330,10 @@ def discover(sec, filing, index, *, text=None):
     out.latest_event_form = form
     out.latest_event_accession = acc
     out.event_status = terms["deal_status"]
+    if out.event_status == "COMPLETED":
+        out.event_status = "COMPLETION_REPORTED"
+        terms["deal_status"] = out.event_status
+        terms["target_completion_review_required"] = True
     out.event_proof = 2 if terms["deal_status"] == "SIGNED" else 1
     out.event_type = "M_AND_A_DISCOVERY"
     out.event_summary = "Source-linked tender/merger counterparty; independent target diligence required"
@@ -247,6 +345,8 @@ def discover(sec, filing, index, *, text=None):
                        "filing_cik": str(int(filing["cik"])),
                        "discovery_accession": acc, "counterparty_identification": identity,
                        "source_form": form}
+    if proposal_reporter:
+        out.event_terms["proposal_reporting_person"] = proposal_reporter
     out.discovery_status = "M&A_DISCOVERY_REVIEW_REQUIRED"
     out.gate_status = out.bucket = "DATA_HOLD"
     out.data_warnings = [

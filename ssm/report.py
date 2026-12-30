@@ -3,6 +3,7 @@ import csv,json
 from pathlib import Path
 from .validation_audit import summarize_invariants
 from .event_rules import MERGER_KINDS
+from .ma_review import limited_tender_description
 
 def _m(x):
     if x is None:return ""
@@ -65,7 +66,9 @@ def _terms(c):
         if t.get('ownership_subject_to_closing_adjustments'): parts.append('Pro forma ownership subject to closing adjustments; not a current FD share count')
     if t.get('cvr_basis'): parts.append(t['cvr_basis'] + '; payment may be zero')
     if t.get('cvr_distribution_status') == 'CONTEMPLATED': parts.append('CVR distribution contemplated, subject to declaration and closing')
-    if 'cash_per_share_usd' in t:
+    if t.get('limited_tender_review_required'):
+        parts.append(limited_tender_description(t))
+    elif 'cash_per_share_usd' in t:
         cash = t['cash_per_share_usd']
         parts.append(f"Cash at closing: ${cash:.2f}/share" if isinstance(cash, (int, float)) and not isinstance(cash, bool) else "Cash at closing: UNVERIFIED (per-share amount unresolved)")
     if 'stock_exchange_ratio' in t:
@@ -153,6 +156,8 @@ def write_outputs(candidates,cfg,out_dir):
     q["ma_unresolved_filings"] = cfg.get("_ma_unresolved_filings", [])
     q["ma_discovery_partial"] = cfg.get("_ma_discovery_partial", False)
     q["scan_scope"] = scope
+    if "_ownership_proposal_history_status" in cfg:
+        q["ownership_proposal_history_status"] = cfg["_ownership_proposal_history_status"]
     q["incremental_source_run_id"] = cfg.get("_incremental_source_run_id")
     q["discovered_filing_count"] = cfg.get("_discovered_filing_count")
     q["new_filing_count"] = cfg.get("_new_filing_count")
@@ -207,7 +212,9 @@ def write_outputs(candidates,cfg,out_dir):
             t = c.event_terms.get("third_party_discovery", c.event_terms)
             price = t.get("cash_per_share_usd")
             price_text = f"${price:g} cash per share (unreconciled)" if price is not None else "price unresolved"
-            if t.get("nonbinding_proposal_review_required"):
+            if t.get("limited_tender_review_required"):
+                price_text = limited_tender_description(t)
+            elif t.get("nonbinding_proposal_review_required"):
                 proposed = t.get("proposed_price_per_share_usd")
                 price_text = (f"${proposed:g} proposed per share (non-binding; not guaranteed cash)"
                               if proposed is not None else "non-binding proposal; price unresolved")
@@ -221,6 +228,18 @@ def write_outputs(candidates,cfg,out_dir):
                 + "; minimum tender: " + t.get("minimum_tender", "UNVERIFIED") + ".",
                 "  Sources: " + ", ".join(f"[SEC {i+1}]({url})" for i, url in enumerate(c.event_sources)),
             ]
+    if cfg.get("_ownership_proposal_history_status") == "UNAVAILABLE":
+        md += ["", "**Ownership proposal history was not inherited.** "
+                   "Still-open proposals outside this FULL scan's filing window may be missing.", ""]
+    if cfg.get("_active_ownership_proposals"):
+        md += ["", "## NON-BINDING OWNERSHIP PROPOSALS — DATA_HOLD", ""]
+        for proposal in cfg["_active_ownership_proposals"]:
+            price = proposal.get("proposed_price_per_share_usd")
+            price_text = f"${price:g} proposed per share" if price is not None else "proposed price unresolved"
+            md.append(f"- **{proposal['ticker']}** — {proposal['filed']} / {proposal['accession']}; "
+                      f"{price_text}; latest known disclosure, DATA_HOLD.")
+            md.append("  Sources: " + ", ".join(
+                f"[SEC {i+1}]({url})" for i, url in enumerate(proposal["sources"])))
     if q["ma_discovery_partial"]:
         md += ["", "**M&A discovery coverage incomplete:** "
                f"{q['ma_budget_exceeded_count']} acquirer 8-K filings outside inspection budget; "
@@ -248,7 +267,9 @@ def write_outputs(candidates,cfg,out_dir):
                 cash = ("VARIABLE AGGREGATE CASH, NOT FIXED PER-SHARE; "
                         "debt, record-date denominator and FD unresolved")
             spread = terms.get("gross_cash_spread_pct", c.event_terms.get("gross_cash_spread_pct"))
-            if isinstance(spread, (float, int)):
+            if terms.get("limited_tender_review_required"):
+                cash = limited_tender_description(terms)
+            elif isinstance(spread, (float, int)):
                 cash += f"; indicative gross spread {spread:+.2f}%"
             md += [f"- **{c.ticker}** — {terms.get('ma_role', 'UNVERIFIED')} / "
                    f"{c.event_status} / {c.gate_status}. {cash}.",
