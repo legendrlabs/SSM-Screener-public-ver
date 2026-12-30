@@ -226,6 +226,15 @@ def write_outputs(candidates,cfg,out_dir):
                 + "; minimum tender: " + t.get("minimum_tender", "UNVERIFIED") + ".",
                 "  Sources: " + ", ".join(f"[SEC {i+1}]({url})" for i, url in enumerate(c.event_sources)),
             ]
+    if cfg.get("_active_ownership_proposals"):
+        md += ["", "## NON-BINDING OWNERSHIP PROPOSALS — DATA_HOLD", ""]
+        for proposal in cfg["_active_ownership_proposals"]:
+            price = proposal.get("proposed_price_per_share_usd")
+            price_text = f"${price:g} proposed per share" if price is not None else "proposed price unresolved"
+            md.append(f"- **{proposal['ticker']}** — {proposal['filed']} / {proposal['accession']}; "
+                      f"{price_text}; latest known disclosure, DATA_HOLD.")
+            md.append("  Sources: " + ", ".join(
+                f"[SEC {i+1}]({url})" for i, url in enumerate(proposal["sources"])))
     if q["ma_discovery_partial"]:
         md += ["", "**M&A discovery coverage incomplete:** "
                f"{q['ma_budget_exceeded_count']} acquirer 8-K filings outside inspection budget; "

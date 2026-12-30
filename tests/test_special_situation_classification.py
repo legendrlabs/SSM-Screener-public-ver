@@ -149,3 +149,99 @@ def test_linked_partial_tender_cannot_keep_an_existing_target_pass(tmp_path, mon
     assert rows == [existing]
     assert existing.gate_status == existing.bucket == "DATA_HOLD"
     assert "gross_cash_spread_pct" not in existing.event_terms
+
+
+@pytest.mark.parametrize("wording", [
+    "The investor sent a letter proposing to acquire 100% of the outstanding common stock "
+    "at a purchase price of $1.50 per share.",
+    "The investor sent its offer to acquire 100% of the outstanding common stock "
+    "for $1.50 per share in cash.",
+])
+def test_ownership_proposal_active_wording_is_never_fixed_cash(wording):
+    from ssm.ma_discovery import extract_terms
+
+    terms = extract_terms(wording, "SCHEDULE 13D/A")
+    assert terms["deal_status"] == "PRELIMINARY"
+    assert terms["proposed_price_per_share_usd"] == 1.50
+    assert terms["cash_per_share_usd"] is None
+    assert terms["cash_per_share_status"] == "PROPOSED_NONBINDING"
+
+
+def test_preexisting_delta_checkpoint_recovers_proposal_and_preserves_issuer_event(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import json
+    from ssm import pipeline
+    from ssm.models import Candidate
+    from ssm.report import write_outputs
+
+    today = date.today().isoformat()
+    ticker = {"ticker": "TEST", "cik": "1", "name": "Test Holdings Inc", "exchange": "Nasdaq"}
+    accession = "0000000001-26-000001"
+    issuer_filing = {"cik": "1", "form": "8-K", "filed": today,
+                     "accession": "issuer-event", "filename": "issuer.htm", "items": "8.01"}
+
+    class Sec:
+        last_discovery_mode = "atom"
+
+        def exchange_tickers(self):
+            return [ticker]
+
+        def recent_filings(self, days, forms):
+            return [issuer_filing]
+
+        def enrich_filing(self, cik, filing):
+            return filing
+
+        def submissions(self, cik):
+            return {"filings": {"recent": {
+                "form": ["SCHEDULE 13D/A"], "filingDate": [today],
+                "accessionNumber": [accession], "primaryDocument": ["primary_doc.xml"],
+            }}}
+
+        def submission_text(self, filename):
+            return ("<issuerCik>1</issuerCik><issuerName>Test Holdings Inc</issuerName>"
+                    "<reportingPersonName>Investor LLC</reportingPersonName>"
+                    "The investor sent a letter proposing to acquire 100% of the outstanding common "
+                    "stock at a purchase price of $1.50 per share.")
+
+        def filing_documents(self, *args):
+            return []
+
+    monkeypatch.setattr(pipeline, "SecClient", Sec)
+    monkeypatch.setattr(pipeline, "resolve_security", lambda *args: {**ticker, "security_type": "COMMON_EQUITY"})
+    monkeypatch.setattr(pipeline, "market_snapshots", lambda *args: {})
+    monkeypatch.setattr(pipeline, "build_candidate", lambda *args: Candidate(
+        **ticker, event_type="ASSET_SALE_ACQUISITION", latest_event_date=today,
+        latest_event_accession=issuer_filing["accession"], gate_status="DATA_HOLD",
+    ))
+    monkeypatch.setenv("GITHUB_RUN_ID", "new")
+    checkpoint = tmp_path / "seen.json"
+    checkpoint.write_text(json.dumps({
+        "schema_version": 1, "ma_discovery_version": 1, "ownership_discovery_version": 1,
+        "entries": {}, "run_id": "prior", "last_full_lookback_days": 7,
+        "last_full_completed_at_utc": datetime.now(timezone.utc).isoformat(),
+    }))
+    args = (2, "config/default.json", str(tmp_path / "watch"), str(tmp_path / "overrides"), str(checkpoint))
+    rows, cfg = pipeline.scan(*args)
+    assert rows[0].event_type == "ASSET_SALE_ACQUISITION"
+    proposal = rows[0].event_terms["active_ownership_proposals"][0]
+    assert proposal["filed"] == today and proposal["accession"] == accession
+    assert proposal["sources"][0].startswith("https://www.sec.gov/Archives/")
+    assert proposal["proposed_price_per_share_usd"] == 1.50
+    checkpoint.write_text(json.dumps(cfg["_seen_filings"]))
+    rows, cfg = pipeline.scan(*args)
+    assert rows == []
+    write_outputs(rows, cfg, tmp_path / "out")
+    report = (tmp_path / "out/latest.md").read_text()
+    assert f"{today} / {accession}" in report
+    assert "DATA_HOLD" in report
+
+    withdrawn = {"cik": "1", "form": "SCHEDULE 13D/A", "filed": today,
+                 "accession": "0000000001-26-000002", "filename": "withdrawal.xml"}
+    monkeypatch.setattr(Sec, "recent_filings", lambda *args: [withdrawn, issuer_filing])
+    monkeypatch.setattr(Sec, "submission_text", lambda *args:
+                        "<issuerCik>1</issuerCik><reportingPersonName>Investor LLC</reportingPersonName>"
+                        "The reporting person has withdrawn its proposal.")
+    rows, cfg = pipeline.scan(*args)
+    assert not cfg["_active_ownership_proposals"]
+    assert not any(c.event_terms.get("active_ownership_proposals") for c in rows)

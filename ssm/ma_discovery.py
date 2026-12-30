@@ -7,6 +7,7 @@ from __future__ import annotations
 import html
 import re
 from .models import Candidate
+from .transactions import sentences
 from .ma_review import limited_tender_terms, variable_tender_terms
 
 OWNERSHIP_PROPOSAL_FORMS = frozenset({"SC 13D", "SC 13D/A", "SCHEDULE 13D", "SCHEDULE 13D/A"})
@@ -124,7 +125,7 @@ def extract_terms(text, form):
     is_tender = "tender offer" in lower or "schedule to" in lower
     is_proposal = form in OWNERSHIP_PROPOSAL_FORMS and bool(re.search(
         r"\b(?:non[ -]?binding (?:proposal|offer)|going[ -]private (?:proposal|transaction)|"
-        r"proposal.{0,100}(?:acquire|purchase).{0,100}(?:shares|stock)|"
+        r"(?:proposal|propos(?:e|es|ed|ing)|offer to).{0,100}(?:acquire|purchase).{0,100}(?:shares|stock)|"
         r"non[ -]?binding letter.{0,300}(?:take.{0,40}private|acquire.{0,100}shares))\b", t, re.I))
     if not (is_merger or is_tender or is_proposal):
         return None
@@ -194,8 +195,8 @@ def extract_terms(text, form):
         price = re.search(r"(?:price of|offer of|for)\s+\$\s*(\d{1,5}(?:\.\d+)?)\s+per\s+(?:common\s+)?share\b", t, re.I)
         if price:
             terms["proposed_price_per_share_usd"] = float(price.group(1))
-        if terms["cash_per_share_usd"] is not None:
-            terms["cash_per_share_status"] = "PROPOSED_NONBINDING"
+        terms["cash_per_share_usd"] = None
+        terms["cash_per_share_status"] = "PROPOSED_NONBINDING"
     if terms["deal_status"] == "COMPLETED" and not closed:
         terms["deal_status"] = "ANNOUNCED"
     return terms
@@ -206,10 +207,28 @@ def discover(sec, filing, index, *, text=None):
     if form not in TENDER_FORMS | OWNERSHIP_PROPOSAL_FORMS | {"8-K", "8-K/A"}:
         return None
     if text is None:
-        text = sec.submission_text(filing["filename"])
+        document = filing["filename"]
+        if form in OWNERSHIP_PROPOSAL_FORMS:
+            document = re.sub(r"/xsl[^/]+/(?=primary_doc\.xml$)", "/", document)
+        text = sec.submission_text(document)
     subject = _ownership_subject(text, index) if form in OWNERSHIP_PROPOSAL_FORMS else None
     if form in OWNERSHIP_PROPOSAL_FORMS and subject is None:
         return None
+    proposal_reporter = None
+    proposal_closed = False
+    if subject:
+        reporter = re.search(r"<(?:\w+:)?reportingPersonName\b[^>]*>(.*?)</", text, re.I | re.S)
+        proposal_reporter = normalized(plain_text(reporter[1])) if reporter else None
+        # Use the current amendment's own language, before historical exhibits.
+        for clause in sentences(re.sub(r"\s+", " ", plain_text(text))):
+            if re.search(
+                    r"\b(?:withdrew|has withdrawn|have withdrawn|terminated) (?:its |their |the )(?:acquisition )?proposal\b|"
+                    r"\b(?:the|its|their) (?:acquisition )?proposal (?:has expired|expired|was withdrawn|"
+                    r"has been withdrawn|was terminated|has been terminated)\b",
+                    clause, re.I) and not re.search(
+                        r"\b(?:if|may|could|would|will|unless|not|whether)\b", clause, re.I):
+                proposal_closed = True
+                break
     extra_sources = []
     if form in OWNERSHIP_PROPOSAL_FORMS | TENDER_FORMS and re.search(r"\bexhibits?\b", plain_text(text), re.I):
         # A proposal letter may be attached rather than repeated in Item 4.
@@ -219,6 +238,8 @@ def discover(sec, filing, index, *, text=None):
                 extra_sources.append(doc["url"])
     readable = plain_text(text)
     terms = extract_terms(readable, form)
+    if proposal_closed:
+        terms = {"deal_status": "TERMINATED", "ownership_proposal_closed": True}
     if terms is None:
         filing["_discovery_unresolved_reason"] = "material_transaction_terms_not_resolved"
         return None
@@ -249,6 +270,8 @@ def discover(sec, filing, index, *, text=None):
                        "filing_cik": str(int(filing["cik"])),
                        "discovery_accession": acc, "counterparty_identification": identity,
                        "source_form": form}
+    if proposal_reporter:
+        out.event_terms["proposal_reporting_person"] = proposal_reporter
     out.discovery_status = "M&A_DISCOVERY_REVIEW_REQUIRED"
     out.gate_status = out.bucket = "DATA_HOLD"
     out.data_warnings = [

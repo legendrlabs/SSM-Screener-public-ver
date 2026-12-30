@@ -517,11 +517,42 @@ def _review_target_completion(sec, linked, cfg, existing=None):
         return False
 
 
+def _record_ownership_proposal(proposals, linked):
+    terms = linked.event_terms
+    closed = terms.get("ownership_proposal_closed", False)
+    if not (closed or terms.get("nonbinding_proposal_review_required")):
+        return
+    reporter = terms.get("proposal_reporting_person") or terms.get("filing_cik")
+    if not (reporter and linked.latest_event_date and linked.latest_event_accession):
+        return
+    key = f"{linked.cik}|{reporter}"
+    record = {
+        "ticker": linked.ticker, "cik": linked.cik, "filed": linked.latest_event_date,
+        "accession": linked.latest_event_accession, "sources": linked.event_sources.copy(),
+        "closed": closed, "proposed_price_per_share_usd": terms.get("proposed_price_per_share_usd"),
+        "gate_status": "DATA_HOLD",
+    }
+    prior = proposals.get(key)
+    if not prior or (record["filed"], record["accession"]) >= (prior["filed"], prior["accession"]):
+        proposals[key] = record
+
+
+def _issuer_ownership_filings(sec, cik, cutoff):
+    recent = sec.submissions(cik).get("filings", {}).get("recent", {})
+    for form, filed, accession, doc in zip(
+            recent.get("form", []), recent.get("filingDate", []),
+            recent.get("accessionNumber", []), recent.get("primaryDocument", [])):
+        if form in OWNERSHIP_PROPOSAL_FORMS and filed >= cutoff and accession and doc:
+            yield {"form": form, "cik": cik, "filed": filed, "accession": accession,
+                   "filename": f"edgar/data/{int(cik)}/{accession.replace('-', '')}/{doc}"}
+
+
 def scan(days=7, config_path="config/default.json", watchlist_path="config/watchlist.csv",
          overrides_path="config/overrides.json", incremental_state_path=None):
     progress("scan.start", days=days, incremental=incremental_state_path is not None)
     cfg = load_json(config_path)
     previous_entries = {}
+    previous_proposals = {}
     previous_run_id = None
     ownership_discovery_version = 0
     if incremental_state_path is not None:
@@ -529,6 +560,7 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         if previous.get("schema_version") != 1 or not isinstance(previous.get("entries"), dict):
             raise ValueError("Incompatible incremental checkpoint; run full scan")
         previous_entries = previous["entries"]
+        previous_proposals = previous.get("ownership_proposals") or {}
         ownership_discovery_version = previous.get("ownership_discovery_version", 0)
         previous_run_id = previous.get("run_id")
         if not previous_run_id:
@@ -561,6 +593,11 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
     # pages is not treated as a newly discovered event on every run.
     from datetime import date, timedelta
     ledger_cutoff = (date.today() - timedelta(days=10)).isoformat()
+    proposal_cutoff = (date.today() - timedelta(days=cfg.get('event_max_age_days', 60))).isoformat()
+    proposals = {k: v for k, v in previous_proposals.items()
+                 if isinstance(v, dict) and isinstance(v.get("filed"), str)
+                 and v["filed"] >= proposal_cutoff and v.get("accession")} if isinstance(previous_proposals, dict) else {}
+    examined_ownership = set()
     encountered = {k: v for k, v in previous_entries.items()
                    if isinstance(v, str) and v >= ledger_cutoff}
     discovery_count = 0
@@ -624,7 +661,11 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
                 ma_reads += 1
             try:
                 linked = discover(sec, filing, ma_index)
-                if linked:
+                if is_ownership:
+                    examined_ownership.add(filing.get("accession"))
+                    if linked:
+                        _record_ownership_proposal(proposals, linked)
+                if linked and not linked.event_terms.get("ownership_proposal_closed"):
                     t = linked.ticker
                     prior = ma_linked.get(t)
                     if prior is None:
@@ -691,6 +732,28 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
             c = Candidate(ticker=t, name=by_ticker[t]["name"], exchange=by_ticker[t]["exchange"], cik=by_ticker[t]["cik"])
             c.data_warnings.append(f"Pipeline error: {e}")
             out.append(c)
+
+    # On a delta, re-check ownership filings for issuers reappearing with a
+    # newer disclosure. This recovers proposals beyond the delta's filing
+    # window without re-scanning the market or rewriting the primary event.
+    if incremental_state_path is not None and event_forms & OWNERSHIP_PROPOSAL_FORMS:
+        for cik in sorted({c.cik for c in out if c.security_type == "COMMON_EQUITY"}):
+            try:
+                for filing in _issuer_ownership_filings(sec, cik, ledger_cutoff):
+                    accession = filing["accession"]
+                    if accession in examined_ownership:
+                        continue
+                    if ownership_read_limit is not None and ownership_reads >= ownership_read_limit:
+                        ownership_budget_exceeded += 1
+                        continue
+                    ownership_reads += 1
+                    linked = discover(sec, filing, ma_index)
+                    examined_ownership.add(accession)
+                    if linked and linked.cik == cik:
+                        _record_ownership_proposal(proposals, linked)
+            except Exception as exc:
+                ma_unmatched += 1
+                ma_unresolved.append({"cik": cik, "reason": f"ownership_history_{type(exc).__name__}"})
 
     # Target issuer is a distinct discovery record. Do not insert the large
     # acquirer into the microcap investment universe or apply its equity data
@@ -765,6 +828,16 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         else:
             represented.add(c.cik)
 
+    for c in out:
+        if c.event_terms.get("target_common_conversion_verified"):
+            proposals = {k: p for k, p in proposals.items() if p.get("cik") != c.cik}
+    active_proposals = [p for p in proposals.values() if not p.get("closed")]
+    for c in out:
+        issuer_proposals = [p for p in active_proposals if p.get("cik") == c.cik]
+        if issuer_proposals:
+            c.event_terms["active_ownership_proposals"] = issuer_proposals
+    cfg["_active_ownership_proposals"] = active_proposals
+
     cfg["_ma_unresolved_filings"] = ma_unresolved
     cfg["_ma_discovery_count"] = len(ma_linked)
     cfg["_ma_discovery_form_unmatched_count"] = ma_unmatched
@@ -783,6 +856,7 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         "ownership_discovery_version": 1,
         "run_id": os.environ.get("GITHUB_RUN_ID"),
         "entries": encountered,
+        "ownership_proposals": proposals,
         "last_full_completed_at_utc": None,
         "last_full_lookback_days": None,
     }
