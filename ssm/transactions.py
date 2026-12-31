@@ -27,6 +27,50 @@ def sentences(text):
     # Legal abbreviations and decimal ratios do not terminate an operative clause.
     return re.split(r'(?<=[.;])\s+', re.sub(r'\b(Inc|Corp|Ltd)\.',r'\1',text))
 
+_MERGER_AGREEMENT = r"(?:merger agreement|business combination agreement|agreement and plan of merger)"
+_AGREEMENT_OBJECT = r"(?:the |its |their )?(?:previously announced )?" + _MERGER_AGREEMENT
+_TERMINATION_ACTION = re.compile(
+    r"\b(?:terminated\s+" + _AGREEMENT_OBJECT +
+    r"|" + _MERGER_AGREEMENT + r"\s+(?:was|has been|had been)\s+terminated"
+    r"|notified\b[^.;]{1,120}\bthat\s+[^.;]{1,65}\b(?:was|were|is|are)\s+terminating\s+" + _AGREEMENT_OBJECT +
+    r"|(?:delivered|sent|provided|received)\b[^.;]{0,85}\bnotice\s+"
+    r"(?:of\s+termination\s+of|terminating)\s+" + _AGREEMENT_OBJECT + r")\b", re.I)
+_CONDITIONAL_ACTION = re.compile(
+    r"\b(?:if|unless|would|could|will|shall|might|not|never|neither|no|expected|"
+    r"intends? to|subject to|may(?!\s+\d{1,2},))\b", re.I)
+_VOTE_FAILURE = re.compile(
+    r"\b(?:did not approve|failed to approve|rejected|voted against)\s+"
+    r"(?:the |a )?(?:(?:share issuance|merger|business combination) proposal|"
+    r"proposal to (?:issue|authorize the issuance of)\s+(?:shares|stock)|"
+    r"(?:proposed )?merger|(?:the )?" + _MERGER_AGREEMENT + r")\b", re.I)
+_MERGER_VOTE_CONTEXT = re.compile(
+    r"\b(?:merger|business combination)\b", re.I)
+
+
+def merger_termination_evidence(text):
+    """An operative action or delivered notice, with its originating clause."""
+    for clause in sentences(text):
+        match = _TERMINATION_ACTION.search(clause)
+        if match and not _CONDITIONAL_ACTION.search(clause[:match.end()]):
+            return clause.strip()
+    return None
+
+
+def failed_merger_vote(text):
+    for clause in sentences(text):
+        match = _VOTE_FAILURE.search(clause)
+        if not match or not _MERGER_VOTE_CONTEXT.search(clause):
+            continue
+        prefix = clause[:match.start()]
+        if _CONDITIONAL_ACTION.search(prefix):
+            continue
+        subject = re.split(r"[,;]|\b(?:that|but|and)\b", prefix, flags=re.I)[-1]
+        if re.search(r"\b(?:board|special committee)\b", subject, re.I):
+            continue
+        return clause.strip()
+    return None
+
+
 def family(row):
     label=row.get('event_type','')
     if 'MERGER' in label:return 'MERGER'
@@ -196,10 +240,14 @@ def reduce_transactions(reviewed):
                                  'sources':row.get('term_sources',row.get('sources',[]))}
             closing=closing_evidence(row.get('lifecycle_narrative',text),family(row))
             if closing and closing['date'] and closing['date']>row.get('filed','9999'):closing=None
-            if row.get('event_status') in {'CANCELLED','TERMINAL'}:
+            if row.get('event_status') in {'CANCELLED','TERMINATED','TERMINAL'}:
                 status=row['event_status'];status_source=row;actual=closing
-            elif closing and status!='TERMINAL':status='COMPLETED';status_source=row;actual=closing
-            elif status not in {'COMPLETED','CANCELLED','TERMINAL'} and row.get('event_status') in {'SIGNED','APPROVED','PENDING_CLOSE'}:
+            elif closing and status not in {'CANCELLED','TERMINATED','TERMINAL'}:status='COMPLETED';status_source=row;actual=closing
+            elif status not in {'COMPLETED','CANCELLED','TERMINATED','TERMINAL'} and row.get('event_status')=='VOTE_FAILED':
+                status='VOTE_FAILED';status_source=row
+            elif status not in {'COMPLETED','CANCELLED','TERMINATED','TERMINAL'} and (
+                    (status != 'VOTE_FAILED' and row.get('event_status') in {'SIGNED','APPROVED','PENDING_CLOSE'})
+                    or row.get('event_status')=='APPROVED'):
                 status=row['event_status'];status_source=row
         latest['terms']={**economics,**{k:v for k,v in latest.get('terms',{}).items() if k in NON_ECONOMIC}}
         latest['terms']['economics_provenance']=provenance
@@ -219,7 +267,7 @@ def reduce_transactions(reviewed):
             if status_source:
                 latest['terms']['lifecycle_source_accession']=status_source.get('accession')
                 latest['terms']['lifecycle_source_date']=status_source.get('filed')
-        if status=='CANCELLED':latest['event_type']='MERGER_TERMINATED'
+        if status in {'CANCELLED','TERMINATED'}:latest['event_type']='MERGER_TERMINATED'
         elif status=='TERMINAL':latest['event_type']='TERMINAL_MERGER'
         else:latest['event_type']=normalized_kind(latest['event_type'],latest['terms'],'\n'.join(x.get('narrative','') for x in group))
         if status in {'COMPLETED','TERMINAL'}:latest['event_proof']=3

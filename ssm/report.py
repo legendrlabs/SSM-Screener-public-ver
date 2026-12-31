@@ -1,5 +1,6 @@
 from __future__ import annotations
 import csv,json
+import os
 from pathlib import Path
 from .validation_audit import summarize_invariants
 from .event_rules import MERGER_KINDS
@@ -12,7 +13,7 @@ def _m(x):
     return f"${x:.2f}"
 
 def _active_common(c):
-    return c.security_type == 'COMMON_EQUITY' and c.gate_status != 'EXCLUDED' and c.event_status not in {'TERMINAL','CANCELLED'}
+    return c.security_type == 'COMMON_EQUITY' and c.gate_status != 'EXCLUDED' and c.event_status not in {'TERMINAL','CANCELLED','TERMINATED'}
 
 def _currency_m(amount, currency):
     prefix = {'CAD':'C$', 'USD':'US$', 'AUD':'A$', 'HKD':'HK$', 'NZD':'NZ$', 'SGD':'S$', 'EUR':'€', 'GBP':'£'}.get(currency, currency + ' ')
@@ -103,11 +104,35 @@ def _terms(c):
     if c.dilution.pending_stock_consideration_usd is not None: parts.append(f"Pending stock consideration: ${c.dilution.pending_stock_consideration_usd/1e6:.3f}M; incremental share count unresolved")
     return '; '.join(parts) or c.event_summary
 
+def _prior_watch_tickers(cfg):
+    prior = cfg.get("_prior_watch_tickers")
+    if prior is None and (path := os.environ.get("SSM_PRIOR_WATCH_STATE")):
+        try:
+            prior = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return None
+    if isinstance(prior, list) and all(isinstance(ticker, str) and ticker for ticker in prior):
+        return set(prior)
+    return None
+
+
 def write_outputs(candidates,cfg,out_dir):
     out=Path(out_dir); out.mkdir(parents=True,exist_ok=True)
     scope = cfg.get("_scan_scope", "FULL")
+    watch = [c for c in candidates if c.gate_status == "WATCH"]
+    prior_watch = _prior_watch_tickers(cfg)
+    watch_additions = [
+        {"ticker": c.ticker, "name": c.name or c.ticker,
+         "reason": " | ".join(dict.fromkeys(c.data_warnings)) or c.event_summary or
+                   "Source-specific WATCH reason unavailable."}
+        for c in watch if prior_watch is None or c.ticker not in prior_watch
+    ]
     seen = cfg.get("_seen_filings")
     if seen is not None:
+        watched = {c.ticker for c in watch}
+        if scope == "INCREMENTAL_DELTA" and prior_watch is not None:
+            watched.update(prior_watch - {c.ticker for c in candidates})
+        seen = {**seen, "watch_tickers": sorted(watched)}
         (out / "seen_filings.json").write_text(
             json.dumps(seen, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -153,6 +178,8 @@ def write_outputs(candidates,cfg,out_dir):
     q["ma_unresolved_filings"] = cfg.get("_ma_unresolved_filings", [])
     q["ma_discovery_partial"] = cfg.get("_ma_discovery_partial", False)
     q["scan_scope"] = scope
+    q["watch_baseline_available"] = prior_watch is not None
+    q["watch_additions"] = watch_additions
     q["incremental_source_run_id"] = cfg.get("_incremental_source_run_id")
     q["discovered_filing_count"] = cfg.get("_discovered_filing_count")
     q["new_filing_count"] = cfg.get("_new_filing_count")
@@ -181,7 +208,6 @@ def write_outputs(candidates,cfg,out_dir):
     (out/"quality.json").write_text(json.dumps(q,indent=2),encoding="utf-8")
     top=[c for c in candidates if c.gate_status=="PASS" and c.bucket=="A_RESEARCH_NOW"][:cfg["max_candidates"]]
     # Do not use bucket alone to decide which gate-status rows are reported.
-    watch=[c for c in candidates if c.gate_status=="WATCH"]
     secondary_pass=[c for c in candidates if c.gate_status=="PASS" and c.bucket!="A_RESEARCH_NOW"]
     reject=[c for c in candidates if c.gate_status=="REJECT"][:10]
     hold=[c for c in candidates if c.gate_status=="DATA_HOLD"][:10]
@@ -200,6 +226,13 @@ def write_outputs(candidates,cfg,out_dir):
             "PASS/WATCH counts below include only issuers with newly discovered filings or explicit watchlist checks.",
             ""
         ]
+    md += ["", "## New WATCH entries", ""]
+    if prior_watch is None:
+        md.append("Previous WATCH baseline unavailable. Current WATCH entries are shown with unverified membership changes.")
+    if not watch_additions:
+        md.append("- None")
+    for row in watch_additions:
+        md.append(f"- **{row['ticker']} — {row['name']}** — {row['reason']}")
     if ma_discoveries:
         md += ["", f"## M&A DISCOVERY / REVIEW REQUIRED — {len(ma_discoveries)} targets", "",
                "**Discovery only: DATA_HOLD is not approval; REJECT is not an investment opportunity. Tender cash is not guaranteed profit.**", ""]

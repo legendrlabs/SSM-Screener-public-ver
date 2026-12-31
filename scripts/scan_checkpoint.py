@@ -5,6 +5,7 @@ Do not treat a past full result as a fresh scan or publish saved contacts.
 """
 from __future__ import annotations
 import argparse
+import csv
 from datetime import datetime, timezone
 import io
 import json
@@ -106,7 +107,15 @@ def find_checkpoint(repo, token, now):
                 meta = json.loads(z.read("run_metadata.json"))
                 seen = json.loads(z.read("seen_filings.json"))
                 quality = json.loads(z.read("quality.json"))
-            verify_checkpoint(meta, seen, quality, run, now)
+                verify_checkpoint(meta, seen, quality, run, now)
+                if "watch_tickers" not in seen and "candidates.csv" in z.namelist():
+                    try:
+                        rows = csv.DictReader(io.StringIO(z.read("candidates.csv").decode("utf-8-sig")))
+                        watch = [row["ticker"] for row in rows if row.get("gate_status") == "WATCH"]
+                        if len(watch) == quality.get("watch_count"):
+                            seen["watch_tickers"] = sorted(set(watch))
+                    except (UnicodeError, csv.Error, KeyError):
+                        pass
             return run_id, meta, seen
         except (ValueError, OSError, KeyError, TypeError, UnicodeError,
                 urllib.error.URLError, zipfile.BadZipFile) as exc:
@@ -143,6 +152,24 @@ def plan(requested, schedule, *, repo=None, token=None, now=None, checkpoint=Non
                 "source_run_id": None, "fallback_type": type(exc).__name__}
 
 
+def export_full_watch_baseline(out, repo, now):
+    env_file = os.environ.get("GITHUB_ENV")
+    token = os.environ.get("GH_TOKEN")
+    if not env_file or not token:
+        return
+    try:
+        _, _, seen = find_checkpoint(repo, token, now)
+        if not isinstance(seen.get("watch_tickers"), list):
+            return
+        path = (out / "prior_watch.json").resolve()
+        path.write_text(json.dumps(seen["watch_tickers"]), encoding="utf-8")
+        with open(env_file, "a", encoding="utf-8") as env:
+            env.write(f"SSM_PRIOR_WATCH_STATE={path}\n")
+    except (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile):
+        # The FULL scan remains runnable when the previous report is missing.
+        print("Previous WATCH baseline unavailable.")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--requested", choices=["full", "incremental", "auto"], default="auto")
@@ -155,6 +182,7 @@ def main():
     mode = choose_mode(args.requested, args.schedule)
     if mode == "full":
         result = plan(mode, args.schedule, now=now)
+        export_full_watch_baseline(args.out, args.repo, now)
     else:
         try:
             if not os.environ.get("GH_TOKEN"):

@@ -18,6 +18,8 @@ from .ma_discovery import OWNERSHIP_PROPOSAL_FORMS, TENDER_FORMS, name_index, di
 from .ma_review import issuer_role, variable_tender_terms, offer_spread_gate, completed_target_common_conversion
 from .financial_recapitalization import financial_capital_contexts
 
+_ADVERSE_MERGER_ORDER = {"VOTE_FAILED": 1, "TERMINATED": 2, "CANCELLED": 2, "TERMINAL": 3}
+
 OFFERING_FORMS = {"S-1", "S-3", "424B3", "424B5"}
 OWNERSHIP_FORMS = OWNERSHIP_PROPOSAL_FORMS | {"SC 13G", "SC 13G/A",
                                               "SCHEDULE 13G", "SCHEDULE 13G/A"}
@@ -222,7 +224,7 @@ def build_candidate(sec, meta, filing, overrides, cfg, snapshot=None):
                 r"preferred stock|convertible note|warrants?)\b", primary, re.I):
                 c.event_terms["asset_acquisition_financing_review_required"] = True
                 c.event_terms["fd_review_required"] = True
-    if c.event_status in {'TERMINAL', 'CANCELLED'}:
+    if c.event_status in {'TERMINAL', 'CANCELLED', 'TERMINATED'}:
         c.dilution = Dilution(source='Terminal transaction: no active common-equity economics', confidence='low')
         c.price = c.adv20_usd = None
         c.gate_status, reasons = evaluate_gates(c, cfg)
@@ -523,6 +525,7 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         if previous.get("schema_version") != 1 or not isinstance(previous.get("entries"), dict):
             raise ValueError("Incompatible incremental checkpoint; run full scan")
         previous_entries = previous["entries"]
+        cfg["_prior_watch_tickers"] = previous.get("watch_tickers")
         ownership_discovery_version = previous.get("ownership_discovery_version", 0)
         previous_run_id = previous.get("run_id")
         if not previous_run_id:
@@ -601,7 +604,7 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
         # Only Item 1.01 / 2.01 acquirer reports get a bounded secondary
         # text read. Never let the acquirer's market cap block this lookup.
         is_buyer_8k = (form in {"8-K", "8-K/A"}
-                       and bool(_items(filing) & {"1.01", "2.01"}))
+                       and bool(_items(filing) & {"1.01", "1.02", "2.01"}))
         is_ownership = form in OWNERSHIP_PROPOSAL_FORMS
         should_read = (is_ownership and (ownership_read_limit is None or ownership_reads < ownership_read_limit)) or is_tender or (is_buyer_8k and (ma_read_limit is None or ma_reads < ma_read_limit))
         if (is_buyer_8k or is_ownership) and not should_read:
@@ -629,7 +632,8 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
                         for url in linked.event_sources:
                             if url not in prior.event_sources:
                                 prior.event_sources.append(url)
-                        if (linked.latest_event_date or "") >= (prior.latest_event_date or ""):
+                        if ((linked.latest_event_date or "", _ADVERSE_MERGER_ORDER.get(linked.event_status, 0)) >=
+                                (prior.latest_event_date or "", _ADVERSE_MERGER_ORDER.get(prior.event_status, 0))):
                             linked.event_sources = prior.event_sources
                             ma_linked[t] = linked
                 elif is_tender:
@@ -698,6 +702,20 @@ def scan(days=7, config_path="config/default.json", watchlist_path="config/watch
             out.append(linked)
             continue
         if existing is not None:
+            existing_date = (existing.event_terms.get("lifecycle_source_date") or
+                             existing.latest_event_date or "")
+            linked_date = linked.latest_event_date or ""
+            existing_priority = _ADVERSE_MERGER_ORDER.get(existing.event_status, 0)
+            linked_priority = _ADVERSE_MERGER_ORDER.get(linked.event_status, 0)
+            if existing_priority and (
+                    (linked_date, linked_priority) <= (existing_date, existing_priority)
+                    or linked.event_status not in _ADVERSE_MERGER_ORDER.keys() | {"SIGNED", "COMPLETED"}):
+                continue
+            if linked_priority and linked_date >= existing_date:
+                # An older target-side signature cannot mask a newer adverse filing.
+                out.remove(existing)
+                out.append(linked)
+                continue
             # A verified target-side merger can be retained, but a routine
             # filing, unrelated REJECT, or stale event must not mask discovery.
             if existing.event_type in {

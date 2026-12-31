@@ -80,6 +80,8 @@ def offer_spread_gate(terms: dict, price: float | None, *,
         return None
     if event_status in {"TERMINAL", "COMPLETED", "CANCELLED", "TERMINATED"}:
         return ("EXCLUDED", "Transaction already completed/cancelled; no arbitrage entry.", None)
+    if event_status == "VOTE_FAILED":
+        return ("DATA_HOLD", "Shareholders rejected the merger proposal. Agreement status requires confirmation.", None)
     if terms.get("variable_offer_review_required"):
         return ("DATA_HOLD", "Variable tender amount: debt, record-date shares, and FD unresolved.", None)
     if terms.get("nonbinding_proposal_review_required"):

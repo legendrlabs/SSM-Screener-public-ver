@@ -2,7 +2,7 @@
 from datetime import date, datetime, timedelta
 import re
 from .recapitalization import capital_context
-from .transactions import reduce_transactions, normalized_kind, closing_evidence, sentences
+from .transactions import reduce_transactions, normalized_kind, closing_evidence, failed_merger_vote, sentences
 
 from .event_rules import classify_event, operative_text, liquidation_evidence, adopted_rights_plan, resale_registration, closed_debt_equity_exchange, merger_share_consideration, merger_cash_consideration, merger_parent_name, completed_merger, MERGER_KINDS
 
@@ -33,12 +33,26 @@ def select_event(reviewed):
     if not reviewed:
         return None
     reviewed = reduce_transactions(reviewed)
-    latest_merger = max((x.get('filed', '') for x in reviewed if x['event_type'] in MERGER_KINDS), default='')
-    eligible = [x for x in reviewed if not (x['event_type'] == 'MERGER_TERMINATED' and x.get('filed', '') < latest_merger)]
-    # Retain active merger/liquidation lifecycles through routine filings.
-    # Other transactions use recency; an old asset deal cannot hide refinancing.
-    return max(eligible, key=lambda x: (PRIORITY.get(x['event_type'], 10) if PRIORITY.get(x['event_type'], 10) >= 85 else 0,
-                                       x.get('filed', ''), x.get('accession', '')))
+    def lifecycle_date(row):
+        return row.get("terms", {}).get("lifecycle_source_date") or row.get("filed", "")
+
+    latest_verified_merger = max((
+        lifecycle_date(row) for row in reviewed if row["event_type"] in MERGER_KINDS
+        and row.get("event_status") in {"SIGNED", "APPROVED", "PENDING_CLOSE", "COMPLETED"}
+    ), default="")
+    eligible = [
+        row for row in reviewed
+        if row.get("event_status") not in {"CANCELLED", "TERMINATED", "VOTE_FAILED"}
+        or lifecycle_date(row) >= latest_verified_merger
+    ]
+
+    def event_priority(row):
+        priority = PRIORITY.get(row["event_type"], 10)
+        if row.get("event_status") == "VOTE_FAILED":
+            priority = max(priority, 86)
+        return (priority if priority >= 85 else 0, row.get("filed", ""), row.get("accession", ""))
+
+    return max(eligible, key=event_priority)
 
 
 def _date_after(text, anchor, distance=180):
@@ -274,7 +288,8 @@ def event_terms(text, kind, *, cleaned=False):
 
 def event_status(text, kind, proof):
     if kind == 'TERMINAL_MERGER': return 'TERMINAL'
-    if kind == 'MERGER_TERMINATED': return 'CANCELLED'
+    if kind == 'MERGER_TERMINATED': return 'TERMINATED'
+    if kind in MERGER_KINDS and failed_merger_vote(operative_text(text)): return 'VOTE_FAILED'
     if kind == 'LIQUIDATION_DISTRIBUTION': return 'LIQUIDATING'
     if kind == 'LISTING_CAPITAL_STRUCTURE' and adopted_rights_plan(operative_text(text)): return 'ADOPTED'
     if kind == 'LISTING_CAPITAL_STRUCTURE' and resale_registration(operative_text(text)): return 'REGISTERED'
@@ -365,7 +380,8 @@ def review_material_events(sec, cik, discovered, cfg):
             # Routine 7.01 announcements stay out; an affirmative merger closing
             # is economically material regardless of the issuer's item choice.
             if (filing.get('form') == '8-K' and items and not items.intersection(cfg['material_8k_items'])
-                    and not (event['event_type'] in MERGER_KINDS and event['event_status'] == 'COMPLETED')):
+                    and not (event['event_status'] in {'COMPLETED', 'TERMINATED', 'VOTE_FAILED'}
+                             and event['event_type'] in MERGER_KINDS | {'MERGER_TERMINATED'})):
                 continue
             reviewed.append(event)
         except Exception as exc:
@@ -407,7 +423,7 @@ def review_material_events(sec, cik, discovered, cfg):
                 acc = recent['accessionNumber'][i]
                 if acc in seen:continue
                 items = (recent.get('items', [''] * len(recent['form']))[i] or '')
-                if form.startswith('8-K') and not set(re.split(r'[,;]',items)).intersection({'1.01','2.01','8.01','7.01'}):continue
+                if form.startswith('8-K') and not set(re.split(r'[,;]',items)).intersection({'1.01','1.02','2.01','5.07','8.01','7.01'}):continue
                 # Ordinary old 8-Ks are outside the catalyst window. Definitive
                 # sources and the latest financial note may supplement a live deal.
                 filing = {'cik':cik,'form':form,'filed':filed,'accession':acc,

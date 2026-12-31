@@ -7,6 +7,7 @@ from __future__ import annotations
 import html
 import re
 from .models import Candidate
+from .transactions import failed_merger_vote, merger_termination_evidence
 from .ma_review import variable_tender_terms
 
 OWNERSHIP_PROPOSAL_FORMS = frozenset({"SC 13D", "SC 13D/A", "SCHEDULE 13D", "SCHEDULE 13D/A"})
@@ -120,7 +121,9 @@ def extract_terms(text, form):
     """Conservative transaction facts: unknown is never represented as absent."""
     t = re.sub(r"\s+", " ", text)
     lower = t.lower()
-    is_merger = "merger agreement" in lower or "agreement and plan of merger" in lower
+    terminated = merger_termination_evidence(t)
+    vote_failed = failed_merger_vote(t)
+    is_merger = "merger agreement" in lower or "agreement and plan of merger" in lower or terminated or vote_failed
     is_tender = "tender offer" in lower or "schedule to" in lower
     is_proposal = form in OWNERSHIP_PROPOSAL_FORMS and bool(re.search(
         r"\b(?:non[ -]?binding (?:proposal|offer)|going[ -]private (?:proposal|transaction)|"
@@ -174,18 +177,24 @@ def extract_terms(text, form):
     if re.search(r"\b(?:minimum (?:tender|condition)|majority of (?:the )?outstanding shares)\b", t, re.I):
         terms["minimum_tender"] = "CONDITION_REFERENCED"
     closed = re.search(r"\b(?:merger|acquisition|tender offer)\b.{0,65}\b(?:has been completed|was consummated|has closed)\b", t, re.I)
-    cancelled = re.search(r"\b(?:merger agreement|tender offer)\b.{0,65}\b(?:was terminated|has been terminated|was withdrawn)\b", t, re.I)
+    cancelled = re.search(r"\btender offer\b.{0,65}\b(?:was terminated|has been terminated|was withdrawn)\b", t, re.I)
     signed = (re.search(r"\bentered into\s+(?:an?\s+)?(?:agreement and plan of merger|merger agreement)\b", t, re.I)
               or re.search(r"\bdefinitive agreement to acquire\b", t, re.I))
     active_tender = bool(re.search(
         r"\b(?:offer (?:is|remains) open|offer (?:will|is scheduled to) expire|"
         r"expiration date (?:is|of)|offer has commenced|tender offer is ongoing)\b",
         t, re.I))
-    terms["lifecycle_conflict_requires_review"] = bool(cancelled and active_tender)
-    terms["deal_status"] = ("UNVERIFIED" if cancelled and active_tender else
+    conflicting_tender = bool(active_tender and (cancelled or (terminated and form in TENDER_FORMS)))
+    terms["lifecycle_conflict_requires_review"] = conflicting_tender
+    terms["deal_status"] = ("UNVERIFIED" if conflicting_tender else
+                            "TERMINATED" if terminated else "VOTE_FAILED" if vote_failed else
                             "TERMINATED" if cancelled else "COMPLETED" if closed
                             else "SIGNED" if signed else "ANNOUNCED")
-    if is_proposal:
+    if terminated:
+        terms["merger_termination_evidence"] = terminated
+    if vote_failed:
+        terms["merger_vote_failure_evidence"] = vote_failed
+    if is_proposal and not (terminated or vote_failed):
         # A proposal price is never an enforceable common-share entitlement.
         terms["deal_status"] = "PRELIMINARY"
         terms["nonbinding_proposal_review_required"] = True
@@ -248,7 +257,7 @@ def discover(sec, filing, index, *, text=None):
                        "discovery_accession": acc, "counterparty_identification": identity,
                        "source_form": form}
     out.discovery_status = "M&A_DISCOVERY_REVIEW_REQUIRED"
-    out.gate_status = out.bucket = "DATA_HOLD"
+    out.gate_status = out.bucket = "EXCLUDED" if out.event_status == "TERMINATED" else "DATA_HOLD"
     out.data_warnings = [
         "M&A target discovered from third-party filing; separate target SEC filing, "
         "market price, FD, tender conditions and lifecycle must be reconciled before PASS."
