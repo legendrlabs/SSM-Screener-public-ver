@@ -89,6 +89,9 @@ def verify(out: Path, *, run_id: str, commit: str, trigger: str, days: int) -> d
         "SAFE_TO_ACT": quality["SAFE_TO_ACT"],
         **{k: quality[k] for k in (*CATEGORIES, "candidate_count")},
     }
+    if "watch_additions" in quality:
+        metadata["watch_additions"] = quality["watch_additions"]
+        metadata["watch_baseline_available"] = quality.get("watch_baseline_available", False)
     (out / "run_metadata.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -119,6 +122,14 @@ def main() -> int:
             f.write(f"- PASS: {summary['pass_count']}, WATCH: {summary['watch_count']}, "
                     f"DATA_HOLD: {summary['data_hold_count']}\n")
             f.write("- Download the 7-day run artifact for full source-linked results.\n")
+            f.write("\n### New WATCH entries\n\n")
+            if not summary.get("watch_baseline_available"):
+                f.write("Previous WATCH baseline unavailable. New membership is unverified.\n\n")
+            rows = summary.get("watch_additions", [])
+            if not rows:
+                f.write("- None\n")
+            for row in rows:
+                f.write(f"- **{row['ticker']} — {row['name']}** — {row['reason']}\n")
     return 0
 
 

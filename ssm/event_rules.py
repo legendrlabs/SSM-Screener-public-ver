@@ -2,13 +2,14 @@ from __future__ import annotations
 import re
 from typing import Tuple
 from .financial_review import visible_filing_text
-from .transactions import closing_evidence, reverse_structure, sentences
+from .transactions import (closing_evidence, failed_merger_vote, merger_termination_evidence,
+                           reverse_structure, sentences)
 
 
 def operative_text(text: str) -> str:
     """Read the transaction narrative, excluding cover and cautionary boilerplate."""
     t = visible_filing_text(text)
-    item = re.search(r'\bIntroductory\s+Note\b|\bItem\s+(?:1\.01|2\.01|7\.01|8\.01)\b', t, re.I)
+    item = re.search(r'\bIntroductory\s+Note\b|\bItem\s+(?:1\.0[12]|2\.01|5\.07|7\.01|8\.01)\b', t, re.I)
     if item:
         t = t[item.start():]
     t = re.split(r'\bItem\s+9\.01\b|\bSIGNATURES?\b|Forward[- ]Looking Statements|Certain statements contained in', t, maxsplit=1, flags=re.I)[0]
@@ -404,9 +405,10 @@ def classify_event(text: str, *, cleaned=False) -> Tuple[str, int, str]:
     anchor = None
     if terminal:
         anchor = 'TERMINAL_MERGER'
-    elif any(re.search(r'(?:has |have |company |parties )terminated.{0,40}(?:merger|business combination) agreement|(?:merger|business combination) agreement (?:was|has been) terminated',clause)
-             and not re.search(r'\bif\b|\bwould\b|\bwill\b|\bmay\b|\bnot\b|\bsubject to\b',clause) for clause in sentences(t)):
-        anchor = 'MERGER_TERMINATED'
+    elif merger_termination_evidence(t):
+        return 'MERGER_TERMINATED', 3, 'Merger agreement terminated'
+    elif failed_merger_vote(t):
+        return 'MERGER_UNVERIFIED', 1, 'Shareholder vote on the merger failed'
     elif current_liquidation(t):
         anchor = 'LIQUIDATION_DISTRIBUTION'
     elif adopted_rights_plan(t):
