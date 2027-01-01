@@ -10,12 +10,14 @@ from typing import Iterable
 _ORDER = {
     'TERMS_PUBLISHED': 0,
     'REGULATORY_CLEARED': 1,
+    'REGULATORY_NOT_REQUIRED': 1,
     'APPRAISAL_TOTALS_REPORTED': 2,
     'REGULATORY_BLOCKED': 3,
     'RENEGOTIATION_ANNOUNCED': 4,
     'TERMS_WITHDRAWN': 5,
     'TERMINATION_CONFIRMED': 6,
 }
+_VERIFIED_REGULATORY_STATUSES = {'REGULATORY_CLEARED', 'REGULATORY_NOT_REQUIRED'}
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,7 @@ def evaluate_recovery(
             terms_status = 'WITHDRAWN' if disclosure.terms_id in withdrawn_terms else 'PUBLISHED'
             renegotiating = False
             cap_reached = False
-            if regulator == 'REGULATORY_CLEARED':
+            if regulator in _VERIFIED_REGULATORY_STATUSES:
                 regulator = 'UNVERIFIED'
             continue
 
@@ -117,6 +119,8 @@ def evaluate_recovery(
             terms_status = 'WITHDRAWN'
         elif disclosure.kind == 'REGULATORY_CLEARED' and active_terms:
             regulator = 'REGULATORY_CLEARED'
+        elif disclosure.kind == 'REGULATORY_NOT_REQUIRED' and active_terms and regulator == 'UNVERIFIED':
+            regulator = 'REGULATORY_NOT_REQUIRED'
         elif disclosure.kind == 'RENEGOTIATION_ANNOUNCED':
             renegotiating = True
         elif disclosure.appraisal_totals is not None and disclosure.kind == 'APPRAISAL_TOTALS_REPORTED' and active_terms:
@@ -131,6 +135,8 @@ def evaluate_recovery(
     if not terminated:
         if regulator == 'REGULATORY_BLOCKED':
             hold_reasons.append('REGULATORY_BLOCKED')
+        elif regulator not in _VERIFIED_REGULATORY_STATUSES:
+            hold_reasons.append('REGULATORY_APPROVAL_UNVERIFIED')
         if terms_status == 'WITHDRAWN':
             hold_reasons.append('TERMS_WITHDRAWN')
         elif reference is None:
